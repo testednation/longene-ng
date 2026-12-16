@@ -1,0 +1,2 @@
+obj-m += longene.o
+longene-y := longene_main.o
