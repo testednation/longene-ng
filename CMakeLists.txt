@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.20)
+project(longene-ng VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_C_STANDARD 11)
+
+option(LONGENE_SANITIZERS "Build with ASan+UBSan" OFF)
+option(LONGENE_BUILD_TESTS "Build unit tests" ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+add_compile_options(-Wall -Wextra -Wpedantic)
+if(LONGENE_SANITIZERS)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_library(longene_common
+  src/common/classify.cpp
+  src/common/pe.cpp
+  src/common/usb_sysfs.cpp
+  src/common/irp.cpp
+  src/common/synthetic.cpp
+)
+target_include_directories(longene_common PUBLIC include)
+
+add_executable(longenectl tools/longenectl/main.cpp)
+target_link_libraries(longenectl PRIVATE longene_common)
+
+add_executable(longened broker/main.cpp)
+target_link_libraries(longened PRIVATE longene_common)
+
+add_executable(longene-host host/main.cpp)
+target_link_libraries(longene-host PRIVATE longene_common)
+
+if(LONGENE_BUILD_TESTS)
+  enable_testing()
+  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp)
+  target_link_libraries(longene-tests PRIVATE longene_common)
+  add_test(NAME longene-tests COMMAND longene-tests)
+endif()
+
+install(TARGETS longenectl longened longene-host RUNTIME DESTINATION bin)
