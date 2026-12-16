@@ -1,0 +1,196 @@
+// longenectl -- user CLI. M0: probe / doctor / install-scan / run --dry-run.
+#include "longene/classify.hpp"
+#include "longene/irp.hpp"
+#include "longene/synthetic.hpp"
+#include "longene/usb.hpp"
+#include "longene/version.hpp"
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <regex>
+#include <string>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using namespace longene;
+
+static void usage() {
+    std::cout
+        << "Longene-ng " << kVersion << " -- run Windows dongle/industrial software on Linux\n"
+        << "\nNew here? Just run:  longenectl start\n"
+        << "\nEveryday commands:\n"
+        << "  longenectl start    friendly setup check + what to do next\n"
+        << "  longenectl demo     see a pretend dongle work, step by step (no hardware needed)\n"
+        << "  longenectl probe    list plugged-in USB devices in plain language\n"
+        << "  longenectl doctor   check this computer is ready, with fixes for anything missing\n"
+        << "\nAdvanced commands:\n"
+        << "  longenectl install <dir>   scan a vendor driver folder (INF/.sys/.cat)\n"
+        << "  longenectl run <exe>       run a Windows program (coming in M2)\n"
+        << "  longenectl trace           record a problem report (coming in M2)\n"
+        << "  longenectl --version\n";
+}
+
+static int cmd_demo() {
+    std::cout << "Pretend-dongle demo -- no hardware needed.\n"
+              << "This shows the path a real dongle will take once M2 lands.\n\n";
+    IrpEngine engine;
+    auto driver = std::make_shared<synthetic::DongleDriver>("DEMO-0001");
+    engine.attach(synthetic::kDevicePath, driver);
+
+    std::cout << "1. You plug the dongle in. Longene notices and starts its driver...\n";
+    auto st = engine.pnp(synthetic::kDevicePath, PnpMinor::StartDevice);
+    std::cout << "   Driver started: " << status_explain(st) << ".\n";
+
+    std::vector<uint8_t> out;
+    std::cout << "2. The Windows program asks: \"which dongle is this?\"\n";
+    st = engine.device_io_control(synthetic::kDevicePath,
+                                  synthetic::kIoctlGetSerial, {}, out, 64);
+    std::cout << "   Dongle answered: " << std::string(out.begin(), out.end())
+              << " (" << status_explain(st) << ").\n";
+
+    std::cout << "3. The program sends a check value; the dongle must answer it.\n";
+    std::vector<uint8_t> check = {'h', 'e', 'l', 'l', 'o'};
+    st = engine.device_io_control(synthetic::kDevicePath, synthetic::kIoctlEcho,
+                                  check, out, 64);
+    std::cout << "   Answer came back intact: "
+              << (out == check ? "yes" : "NO") << ".\n";
+
+    std::cout << "4. You unplug the dongle mid-work. Nothing crashes; the\n"
+              << "   program just gets a clear message:\n";
+    engine.pnp(synthetic::kDevicePath, PnpMinor::SurpriseRemoval);
+    st = engine.device_io_control(synthetic::kDevicePath,
+                                  synthetic::kIoctlGetSerial, {}, out, 64);
+    std::cout << "   \"" << status_explain(st) << "\"\n\n"
+              << "That is the whole idea: real driver, real dongle, no reboot,\n"
+              << "and plain-language messages when something goes wrong.\n";
+    return 0;
+}
+
+static int cmd_start();  // defined after cmd_doctor
+
+static int cmd_probe() {
+    auto devices = enumerate_usb_sysfs();
+    if (devices.empty()) {
+        std::cout << "No USB devices found in /sys/bus/usb/devices\n";
+        return 0;
+    }
+    std::printf("%-9s %-38s %-24s %s\n", "VID:PID", "Device", "Tier", "Why");
+    for (const auto& d : devices) {
+        char id[16];
+        std::snprintf(id, sizeof(id), "%04x:%04x", d.vendor_id, d.product_id);
+        std::string name = d.manufacturer.empty() ? d.product
+                                                  : d.manufacturer + " " + d.product;
+        if (name.size() > 38) name = name.substr(0, 37) + "~";
+        auto c = classify(d);
+        std::printf("%-9s %-38s %-24s %s\n", id, name.c_str(), tier_name(c.tier),
+                    c.reason.c_str());
+    }
+    std::cout << "\nTiers are provisional until a driver package is installed "
+                 "(longenectl install).\n";
+    return 0;
+}
+
+static bool exists(const char* p) { return ::access(p, F_OK) == 0; }
+static bool on_path(const char* prog) {
+    std::string cmd = std::string("command -v ") + prog + " >/dev/null 2>&1";
+    return std::system(cmd.c_str()) == 0;
+}
+
+static int cmd_doctor() {
+    auto line = [](const char* name, bool ok, const char* hint) {
+        std::printf("  [%s] %-28s %s\n", ok ? "ok" : "--", name, ok ? "" : hint);
+    };
+    std::cout << "longenectl doctor (" << kVersion << ")\n";
+    line("USB sysfs", exists("/sys/bus/usb/devices"), "no USB bus visible");
+    line("usbfs nodes", exists("/dev/bus/usb"), "Tier 2 USB backends need /dev/bus/usb");
+    line("Wine", on_path("wine"), "install Wine to run applications");
+    line("KVM", exists("/dev/kvm"), "Tier 4 micro-VM needs /dev/kvm");
+    line("VFIO", exists("/dev/vfio/vfio"), "Tier 3 PCI/DMA needs VFIO + IOMMU");
+    line("IOMMU groups", exists("/sys/kernel/iommu_groups"),
+         "enable VT-d/AMD-Vi for Tier 3/4 DMA containment");
+    line("PREEMPT_RT", exists("/sys/kernel/realtime"),
+         "optional; needed only for tight industrial timing");
+    line("longene.ko", exists("/sys/module/longene"),
+         "optional kernel shim not loaded (Tiers 0-2/4 still work)");
+    std::cout << "\nM0 skeleton: probe/doctor/install-scan work; driver hosting "
+                 "lands in M1-M2.\n";
+    return 0;
+}
+
+
+static int cmd_start() {
+    std::cout << "Welcome to Longene-ng.\n"
+              << "Goal: plug in your dongle or industrial device, open your\n"
+              << "Windows program, and have it just work -- no reboot.\n\n"
+              << "Step 1 of 3: checking this computer...\n\n";
+    cmd_doctor();
+    std::cout << "\nStep 2 of 3: looking for plugged-in devices...\n\n";
+    cmd_probe();
+    std::cout << "\nStep 3 of 3: what to do next\n"
+              << "  * No hardware handy? Run:  longenectl demo\n"
+              << "  * Have a vendor driver folder? Run:  longenectl install <folder>\n"
+              << "  * Something looks wrong above? Each [--] line says how to fix it.\n"
+              << "  * New to all this? Read docs/BEGINNERS.md -- it assumes nothing.\n\n"
+              << "Honest status: driver hosting is being built now (M1/M2).\n"
+              << "Today you can probe devices, check readiness, and run the demo.\n";
+    return 0;
+}
+
+static int cmd_install(const std::string& dir) {
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) {
+        std::cerr << "install: not a directory: " << dir << "\n";
+        return 2;
+    }
+    static const std::regex hwid(R"(VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4}))");
+    int infs = 0, sys = 0, cats = 0;
+    for (const auto& e : fs::recursive_directory_iterator(dir, ec)) {
+        if (!e.is_regular_file()) continue;
+        std::string ext = e.path().extension().string();
+        for (auto& ch : ext) ch = static_cast<char>(std::tolower(ch));
+        if (ext == ".sys") ++sys;
+        if (ext == ".cat") ++cats;
+        if (ext == ".inf") {
+            ++infs;
+            std::ifstream in(e.path());
+            std::string text((std::istreambuf_iterator<char>(in)),
+                             std::istreambuf_iterator<char>());
+            std::cout << "INF: " << e.path().filename().string() << "\n";
+            auto begin = std::sregex_iterator(text.begin(), text.end(), hwid);
+            for (auto it = begin; it != std::sregex_iterator(); ++it)
+                std::cout << "  hardware ID: USB\\VID_" << (*it)[1].str()
+                          << "&PID_" << (*it)[2].str() << "\n";
+        }
+    }
+    std::printf("Package scan: %d INF, %d .sys, %d .cat\n", infs, sys, cats);
+    if (infs == 0 || sys == 0) {
+        std::cout << "Not a complete driver package (need at least one INF and .sys).\n";
+        return 1;
+    }
+    std::cout << "M0: scan only. Driver-store install + hash pinning lands in M2.\n";
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) return cmd_start();  // beginners first: no bare error
+    std::string cmd = argv[1];
+    if (cmd == "--help" || cmd == "-h") { usage(); return 0; }
+    if (cmd == "--version") { std::cout << "longenectl " << kVersion << "\n"; return 0; }
+    if (cmd == "start" || cmd == "setup") return cmd_start();
+    if (cmd == "demo") return cmd_demo();
+    if (cmd == "probe") return cmd_probe();
+    if (cmd == "doctor") return cmd_doctor();
+    if (cmd == "install" && argc >= 3) return cmd_install(argv[2]);
+    if (cmd == "run") {
+        std::cout << "run: not yet implemented (M2). Use `probe`/`doctor` for now.\n";
+        return 2;
+    }
+    if (cmd == "trace") {
+        std::cout << "trace: not yet implemented (M2).\n";
+        return 2;
+    }
+    usage();
+    return 2;
+}
