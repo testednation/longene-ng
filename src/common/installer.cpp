@@ -400,17 +400,18 @@ std::string shell_quote(const std::string& s) {
 
 std::string unsupported_guidance(const std::string& kind) {
     if (kind == "MSI package")
-        return "This is a Windows Installer (MSI) package. Longene-ng "
-               "cannot unpack MSI files yet, and it will not run them. "
+        return "This is a Windows Installer (MSI) package with no "
+               "plain cabinet payload Longene-ng can unpack, and it "
+               "will not run it. "
                "Ask the maker for the plain INF driver folder, or on a "
                "Windows PC (or disposable Windows VM) run "
                "'msiexec /a <file>.msi' to unpack it without installing, "
                "then copy the folder with the .inf/.sys files here and "
                "run 'longenectl install <folder>'.";
     if (kind == "WiX Burn installer")
-        return "This is a WiX Burn bundle: the real payload (usually an "
-               "MSI) is compressed inside and Longene-ng cannot unpack "
-               "it yet. It will not run the installer. Ask the maker "
+        return "This is a WiX Burn bundle whose cabinet payload "
+               "Longene-ng could not unpack. It will not run the "
+               "installer. Ask the maker "
                "for the standalone MSI or INF driver folder, or unpack "
                "it on a Windows PC / disposable Windows VM (the bundle "
                "supports a layout/extract switch), then bring the "
@@ -440,6 +441,285 @@ std::string unsupported_guidance(const std::string& kind) {
            "this same command.";
 }
 
+
+// ---- CAB extraction (WiX Burn containers, MSI-embedded cabinets) --
+// Microsoft Cabinet format: folders of data blocks, MSZIP (deflate)
+// or stored. Quantum/LZX cabinets get plain guidance, not a fake
+// success. Nothing is executed.
+struct CabFile {
+    std::string name;
+    std::vector<uint8_t> data;
+};
+
+bool inflate_raw(const uint8_t* in, size_t in_len,
+                 const uint8_t* dict, size_t dict_len,
+                 std::vector<uint8_t>& out, size_t expected) {
+#ifdef LONGENE_HAVE_ZLIB
+    out.assign(expected, 0);
+    z_stream zs{};
+    zs.next_in = const_cast<Bytef*>(in);
+    zs.avail_in = static_cast<uInt>(in_len);
+    zs.next_out = out.data();
+    zs.avail_out = static_cast<uInt>(expected);
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return false;
+    if (dict && dict_len)
+        inflateSetDictionary(&zs, dict, static_cast<uInt>(dict_len));
+    int rc = inflate(&zs, Z_FINISH);
+    inflateEnd(&zs);
+    return (rc == Z_STREAM_END || rc == Z_OK || rc == Z_BUF_ERROR) &&
+           zs.total_out == expected;
+#else
+    (void)in; (void)in_len; (void)dict; (void)dict_len; (void)expected;
+    out.clear();
+    return false;
+#endif
+}
+
+// Parse one cabinet at `base`; append its files (prefixed).
+bool parse_cab(const std::vector<uint8_t>& bytes, size_t base,
+               const std::string& prefix,
+               std::vector<CabFile>& files, std::string& problem) {
+    auto need = [&](size_t off, size_t len) {
+        return base + off + len <= bytes.size();
+    };
+    if (!need(0, 36) || std::memcmp(&bytes[base], "MSCF", 4) != 0) {
+        problem = "not a cabinet";
+        return false;
+    }
+    uint32_t coff_files = rd32(bytes, base + 16);
+    uint16_t c_folders = rd16(bytes, base + 26);
+    uint16_t c_files = rd16(bytes, base + 28);
+    uint16_t flags = rd16(bytes, base + 30);
+    size_t off = 36;
+    if (flags & 0x0004) off += 8;  // prev/next cabinet info sizes
+    auto skip_string = [&]() {
+        while (need(off, 1) && bytes[base + off] != 0) ++off;
+        ++off;
+    };
+    if (flags & 0x0001) { skip_string(); skip_string(); }
+    if (flags & 0x0002) { skip_string(); skip_string(); }
+    struct Folder { uint32_t data_off; uint16_t blocks; uint16_t type; };
+    std::vector<Folder> folders;
+    for (uint16_t i = 0; i < c_folders; ++i) {
+        if (!need(off, 8)) { problem = "truncated cabinet"; return false; }
+        folders.push_back({rd32(bytes, base + off),
+                           rd16(bytes, base + off + 4),
+                           rd16(bytes, base + off + 6)});
+        off += 8;
+    }
+    // Decompress each folder's stream.
+    std::vector<std::vector<uint8_t>> streams(folders.size());
+    for (size_t f = 0; f < folders.size(); ++f) {
+        uint16_t type = folders[f].type & 0x000f;
+        if (type == 2 || type == 3) {
+            problem = type == 3
+                ? "this cabinet uses LZX compression, which Longene-ng "
+                  "cannot unpack yet"
+                : "this cabinet uses Quantum compression, which "
+                  "Longene-ng cannot unpack yet";
+            return false;
+        }
+        size_t pos = folders[f].data_off;
+        for (uint16_t b = 0; b < folders[f].blocks; ++b) {
+            if (!need(pos, 8)) { problem = "truncated cabinet data"; return false; }
+            uint16_t cb_data = rd16(bytes, base + pos + 4);
+            uint16_t cb_uncomp = rd16(bytes, base + pos + 6);
+            if (!need(pos + 8, cb_data)) {
+                problem = "truncated cabinet data";
+                return false;
+            }
+            const uint8_t* data = &bytes[base + pos + 8];
+            if (type == 0) {
+                streams[f].insert(streams[f].end(), data,
+                                  data + std::min<size_t>(cb_data, cb_uncomp));
+            } else {  // MSZIP
+                if (cb_data < 2 || data[0] != 'C' || data[1] != 'K') {
+                    problem = "corrupt MSZIP block";
+                    return false;
+                }
+                std::vector<uint8_t> block;
+                const uint8_t* dict = streams[f].empty()
+                    ? nullptr
+                    : streams[f].data() +
+                          (streams[f].size() > 32768
+                               ? streams[f].size() - 32768 : 0);
+                size_t dict_len = std::min<size_t>(streams[f].size(), 32768);
+                if (!inflate_raw(data + 2, cb_data - 2, dict, dict_len,
+                                 block, cb_uncomp)) {
+                    problem = "could not decompress a cabinet block";
+                    return false;
+                }
+                streams[f].insert(streams[f].end(), block.begin(),
+                                  block.end());
+            }
+            pos += 8 + cb_data;
+        }
+    }
+    size_t foff = coff_files;
+    for (uint16_t i = 0; i < c_files; ++i) {
+        if (!need(foff, 16)) { problem = "truncated cabinet file list"; return false; }
+        uint32_t size = rd32(bytes, base + foff);
+        uint32_t start = rd32(bytes, base + foff + 4);
+        uint16_t folder = rd16(bytes, base + foff + 8);
+        size_t name_off = foff + 16;
+        std::string name;
+        while (need(name_off, 1) && bytes[base + name_off] != 0)
+            name += static_cast<char>(bytes[base + name_off++]);
+        foff = name_off + 1;
+        if (folder >= streams.size() ||
+            start + size > streams[folder].size()) {
+            problem = "cabinet file runs past its folder data";
+            return false;
+        }
+        bool is_dir = false;
+        std::string safe = safe_entry_name(name, is_dir);
+        if (safe.empty()) {
+            problem = "unsafe file name in cabinet: '" + name + "'";
+            return false;
+        }
+        CabFile file;
+        file.name = prefix + safe;
+        file.data.assign(streams[folder].begin() + start,
+                         streams[folder].begin() + start + size);
+        files.push_back(std::move(file));
+    }
+    return true;
+}
+
+bool extract_cabs(const std::vector<uint8_t>& bytes,
+                  const std::string& out_dir,
+                  const ExtractOptions& options, ExtractResult& result) {
+    std::vector<size_t> offsets;
+    for (size_t i = 0; i + 4 <= bytes.size(); ++i)
+        if (std::memcmp(&bytes[i], "MSCF", 4) == 0) offsets.push_back(i);
+    if (offsets.empty()) return false;
+    std::vector<CabFile> files;
+    std::string problem;
+    size_t cab_no = 0;
+    for (size_t base : offsets) {
+        std::vector<CabFile> cab_files;
+        std::string one_problem;
+        std::string prefix = offsets.size() > 1
+            ? "cab" + std::to_string(++cab_no) + "/" : "";
+        if (parse_cab(bytes, base, prefix, cab_files, one_problem))
+            files.insert(files.end(),
+                         std::make_move_iterator(cab_files.begin()),
+                         std::make_move_iterator(cab_files.end()));
+        else if (problem.empty())
+            problem = one_problem;
+    }
+    if (files.empty()) {
+        result.supported = false;
+        result.explanation = "Nothing was extracted and nothing was "
+                             "run. " + problem + ". " +
+                             unsupported_guidance(result.kind);
+        return true;  // handled (with guidance)
+    }
+    result.supported = true;
+    result.kind = "cabinet payload (WiX Burn / MSI-embedded CAB)";
+    if (files.size() > options.max_entries) {
+        result.explanation = "Refused: too many files in the cabinet.";
+        return true;
+    }
+    uint64_t total = 0;
+    for (const auto& f : files) {
+        if (f.data.size() > options.max_entry_bytes) {
+            result.explanation = "Refused: '" + f.name + "' is too large.";
+            return true;
+        }
+        total += f.data.size();
+        if (total > options.max_total_bytes) {
+            result.explanation = "Refused: cabinet unpacks too large.";
+            return true;
+        }
+    }
+    std::error_code ec;
+    fs::path out(out_dir);
+    if (fs::is_directory(out, ec) && !fs::is_empty(out, ec) &&
+        !options.force) {
+        result.explanation =
+            "Refused: the output folder already has files in it. "
+            "Pick an empty folder with --out <dir>, or add --force.";
+        return true;
+    }
+    for (const auto& f : files) {
+        fs::path target = out / fs::path(f.name);
+        fs::path walk = out;
+        for (const auto& part : fs::path(f.name).parent_path()) {
+            walk /= part;
+            if (fs::is_symlink(walk, ec)) {
+                result.explanation = "Refused: symbolic link in the "
+                                     "output path. Nothing was written.";
+                return true;
+            }
+        }
+        if (fs::exists(target, ec) && !options.force) {
+            result.explanation = "Refused: '" + target.string() +
+                                 "' already exists. Nothing was written.";
+            return true;
+        }
+    }
+    fs::create_directories(out, ec);
+    for (const auto& f : files) {
+        fs::path target = out / fs::path(f.name);
+        fs::create_directories(target.parent_path(), ec);
+        std::ofstream file(target, std::ios::binary | std::ios::trunc);
+        if (!file) {
+            result.explanation = "Stopped at '" + f.name +
+                                 "': cannot write it.";
+            return true;
+        }
+        file.write(reinterpret_cast<const char*>(f.data.data()),
+                   static_cast<std::streamsize>(f.data.size()));
+        result.extracted_files.push_back(f.name);
+    }
+    result.ok = true;
+    std::map<std::string, bool> inf_dirs;
+    std::string nested;
+    for (const auto& name : result.extracted_files) {
+        if (ends_with_ci(name, ".inf"))
+            inf_dirs[fs::path(name).parent_path().string()] = true;
+        if (nested.empty() &&
+            (ends_with_ci(name, ".msi") || ends_with_ci(name, ".exe") ||
+             ends_with_ci(name, ".zip") || ends_with_ci(name, ".cab")))
+            nested = name;
+    }
+    if (nested.empty()) {
+        // Burn payloads often have no extension; sniff MSI/ZIP magic.
+        for (const auto& f : files) {
+            bool ole = f.data.size() >= 8 && f.data[0] == 0xd0 &&
+                       f.data[1] == 0xcf && f.data[2] == 0x11 &&
+                       f.data[3] == 0xe0;
+            bool zip = f.data.size() >= 4 && f.data[0] == 'P' &&
+                       f.data[1] == 'K';
+            if (ole || zip) { nested = f.name; break; }
+        }
+    }
+    for (const auto& [dir, _] : inf_dirs)
+        result.driver_package_dirs.push_back(
+            dir.empty() ? out_dir : (out / dir).string());
+    std::string summary = "Extracted " +
+        std::to_string(result.extracted_files.size()) +
+        " file(s) from the cabinet payload to '" + out_dir +
+        "' without running any vendor code.";
+    if (!result.driver_package_dirs.empty()) {
+        result.next_command =
+            "longenectl install " +
+            shell_quote(result.driver_package_dirs[0]);
+        result.explanation = summary + " Next step:\n  " +
+                             result.next_command;
+    } else if (!nested.empty()) {
+        result.next_command = "longenectl extract-installer " +
+                              shell_quote((out / nested).string());
+        result.explanation = summary +
+            " It contained another installer. Next step:\n  " +
+            result.next_command;
+    } else {
+        result.explanation = summary;
+    }
+    return true;
+}
+
 }  // namespace
 
 ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
@@ -454,6 +734,7 @@ ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
     std::vector<ZipEntry> entries;
     std::string problem;
     if (!parse_zip(bytes, entries, problem)) {
+        if (extract_cabs(bytes, out_dir, options, result)) return result;
         result.supported = false;
         result.explanation =
             "Nothing was extracted and nothing was run. " +
