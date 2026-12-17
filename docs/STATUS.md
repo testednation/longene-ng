@@ -34,6 +34,8 @@ What works today (tested, see the test suite):
   backoff, stops it on unplug, plain-language give-up
 - Host IPC: daemon forwards Wine-client Open/Ioctl to the
   supervised host over a per-device Unix socket
+- Stable COM naming (identity -> COMn remembered across
+  replugs) + RS-485 config (`longenectl com-ports`)
 - Driver dispatch routing: host loads the .sys, calls
   DriverEntry, and routes IOCTLs into its device-control
   routine (synthetic .sys serial/echo proven end to end)
@@ -46,7 +48,7 @@ What still needs real hardware or deeper work:
 - WDFLDR function-table binding for full KMDF drivers
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 micro-VM provisioning (command builder exists)
-- Stable COM naming, RS-485 modem lines, isochronous URBs
+- RS-485 modem-line timing on real adapters, isochronous URBs
 - Packaging (distro packages), final licensing
 
 By design, never: dongle emulation, licence-response synthesis,
