@@ -29,12 +29,14 @@ What works today (tested, see the test suite):
   claims devices, heartbeats/releases claims, and serves the
   Wine-client IPC socket (`--software-dongle` answers with the
   synthetic dongle; docs/DAEMON.md)
+- Host supervision: daemon starts one sandboxed driver host per
+  claimed device (`longene-host serve`), restarts crashes with
+  backoff, stops it on unplug, plain-language give-up
 
 What still needs real hardware or deeper work:
 
 - A real vendor dongle/driver end-to-end (only synthetic so far);
-  daemon host supervision (starting the sandboxed driver process
-  per claimed device) is the next step
+  hosted driver answering IPC requests for its device is next
 - WDFLDR function-table binding for full KMDF drivers
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 micro-VM provisioning (command builder exists)
