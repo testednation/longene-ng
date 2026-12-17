@@ -586,37 +586,13 @@ bool parse_cab(const std::vector<uint8_t>& bytes, size_t base,
     return true;
 }
 
-bool extract_cabs(const std::vector<uint8_t>& bytes,
-                  const std::string& out_dir,
-                  const ExtractOptions& options, ExtractResult& result) {
-    std::vector<size_t> offsets;
-    for (size_t i = 0; i + 4 <= bytes.size(); ++i)
-        if (std::memcmp(&bytes[i], "MSCF", 4) == 0) offsets.push_back(i);
-    if (offsets.empty()) return false;
-    std::vector<CabFile> files;
-    std::string problem;
-    size_t cab_no = 0;
-    for (size_t base : offsets) {
-        std::vector<CabFile> cab_files;
-        std::string one_problem;
-        std::string prefix = offsets.size() > 1
-            ? "cab" + std::to_string(++cab_no) + "/" : "";
-        if (parse_cab(bytes, base, prefix, cab_files, one_problem))
-            files.insert(files.end(),
-                         std::make_move_iterator(cab_files.begin()),
-                         std::make_move_iterator(cab_files.end()));
-        else if (problem.empty())
-            problem = one_problem;
-    }
-    if (files.empty()) {
-        result.supported = false;
-        result.explanation = "Nothing was extracted and nothing was "
-                             "run. " + problem + ". " +
-                             unsupported_guidance(result.kind);
-        return true;  // handled (with guidance)
-    }
+bool write_cab_files(std::vector<CabFile> files,
+                     const std::string& kind,
+                     const std::string& out_dir,
+                     const ExtractOptions& options,
+                     ExtractResult& result) {
     result.supported = true;
-    result.kind = "cabinet payload (WiX Burn / MSI-embedded CAB)";
+    result.kind = kind;
     if (files.size() > options.max_entries) {
         result.explanation = "Refused: too many files in the cabinet.";
         return true;
@@ -720,6 +696,198 @@ bool extract_cabs(const std::vector<uint8_t>& bytes,
     return true;
 }
 
+
+bool extract_cabs(const std::vector<uint8_t>& bytes,
+                  const std::string& out_dir,
+                  const ExtractOptions& options, ExtractResult& result) {
+    std::vector<size_t> offsets;
+    for (size_t i = 0; i + 4 <= bytes.size(); ++i)
+        if (std::memcmp(&bytes[i], "MSCF", 4) == 0) offsets.push_back(i);
+    if (offsets.empty()) return false;
+    std::vector<CabFile> files;
+    std::string problem;
+    size_t cab_no = 0;
+    for (size_t base : offsets) {
+        std::vector<CabFile> cab_files;
+        std::string one_problem;
+        std::string prefix = offsets.size() > 1
+            ? "cab" + std::to_string(++cab_no) + "/" : "";
+        if (parse_cab(bytes, base, prefix, cab_files, one_problem))
+            files.insert(files.end(),
+                         std::make_move_iterator(cab_files.begin()),
+                         std::make_move_iterator(cab_files.end()));
+        else if (problem.empty())
+            problem = one_problem;
+    }
+    if (files.empty()) {
+        result.supported = false;
+        result.explanation = "Nothing was extracted and nothing was "
+                             "run. " + problem + ". " +
+                             unsupported_guidance(result.kind);
+        return true;  // handled (with guidance)
+    }
+    return write_cab_files(std::move(files),
+                           "cabinet payload (WiX Burn / MSI-embedded CAB)",
+                           out_dir, options, result);
+}
+
+// ---- MSI OLE/CFB extraction -------------------------------------
+// An MSI is an OLE compound file; driver files live in embedded
+// cabinet streams. Parse CFB (FAT + miniFAT + directory), pull
+// every stream, unpack cabinet streams with parse_cab above.
+bool extract_msi_ole(const std::vector<uint8_t>& bytes,
+                     const std::string& out_dir,
+                     const ExtractOptions& options,
+                     ExtractResult& result) {
+    static const uint8_t kMagic[8] = {0xd0, 0xcf, 0x11, 0xe0,
+                                      0xa1, 0xb1, 0x1a, 0xe1};
+    if (bytes.size() < 512 ||
+        std::memcmp(bytes.data(), kMagic, 8) != 0)
+        return false;
+    auto fail = [&](const std::string& why) {
+        result.supported = false;
+        result.explanation = "Nothing was extracted and nothing was "
+                             "run. " + why + " " +
+                             unsupported_guidance(result.kind);
+        return true;
+    };
+    uint16_t sector_shift = rd16(bytes, 30);
+    uint16_t mini_shift = rd16(bytes, 32);
+    if (sector_shift < 7 || sector_shift > 16 || mini_shift > 16)
+        return fail("This MSI has an unusual sector size.");
+    size_t sector_size = 1ull << sector_shift;
+    size_t mini_size = 1ull << mini_shift;
+    uint32_t first_dir = rd32(bytes, 48);
+    uint32_t cutoff = rd32(bytes, 56);
+    uint32_t first_minifat = rd32(bytes, 60);
+    uint32_t first_difat = rd32(bytes, 68);
+    const uint32_t kEnd = 0xfffffffe, kFree = 0xffffffff;
+    auto sector_off = [&](uint32_t sector) {
+        return (static_cast<size_t>(sector) + 1) * sector_size;
+    };
+    // FAT from DIFAT (header array + chain).
+    std::vector<uint32_t> fat_sectors;
+    for (int i = 0; i < 109; ++i) {
+        uint32_t s = rd32(bytes, 76 + 4 * i);
+        if (s != kFree) fat_sectors.push_back(s);
+    }
+    for (uint32_t s = first_difat; s < kEnd;) {
+        size_t off = sector_off(s);
+        if (off + sector_size > bytes.size()) break;
+        size_t per = sector_size / 4 - 1;
+        for (size_t i = 0; i < per; ++i) {
+            uint32_t v = rd32(bytes, off + 4 * i);
+            if (v != kFree) fat_sectors.push_back(v);
+        }
+        s = rd32(bytes, off + 4 * per);
+    }
+    std::vector<uint32_t> fat;
+    for (uint32_t s : fat_sectors) {
+        size_t off = sector_off(s);
+        if (off + sector_size > bytes.size()) continue;
+        for (size_t i = 0; i < sector_size / 4; ++i)
+            fat.push_back(rd32(bytes, off + 4 * i));
+    }
+    if (fat.empty()) return fail("This MSI's allocation table is missing.");
+    auto read_chain = [&](uint32_t start, uint64_t size,
+                          const std::vector<uint32_t>& table,
+                          size_t unit, const std::vector<uint8_t>* pool) {
+        std::vector<uint8_t> out;
+        std::set<uint32_t> seen;
+        for (uint32_t s = start; s < kEnd && out.size() < size;) {
+            if (!seen.insert(s).second) break;  // cycle guard
+            size_t off = pool ? static_cast<size_t>(s) * unit
+                              : sector_off(s);
+            size_t avail = pool ? (off < pool->size()
+                                       ? pool->size() - off : 0)
+                                : (off < bytes.size()
+                                       ? bytes.size() - off : 0);
+            size_t take = std::min({unit, avail,
+                                    static_cast<size_t>(size - out.size())});
+            const uint8_t* src = pool ? pool->data() + off
+                                      : bytes.data() + off;
+            out.insert(out.end(), src, src + take);
+            if (take < unit) break;
+            if (s >= table.size()) break;
+            s = table[s];
+        }
+        return out;
+    };
+    // Directory.
+    struct Entry {
+        std::string name;
+        uint8_t type = 0;
+        uint32_t start = 0;
+        uint64_t size = 0;
+    };
+    std::vector<Entry> entries;
+    {
+        auto dir = read_chain(first_dir, 1ull << 26, fat, sector_size,
+                              nullptr);
+        for (size_t off = 0; off + 128 <= dir.size(); off += 128) {
+            uint16_t name_len = rd16(dir, off + 64);
+            if (name_len < 2 || name_len > 64) continue;
+            Entry e;
+            for (size_t i = 0; i + 2 < name_len; i += 2) {
+                uint16_t ch = rd16(dir, off + i);
+                e.name += ch < 128 ? static_cast<char>(ch) : '?';
+            }
+            e.type = dir[off + 66];
+            e.start = rd32(dir, off + 116);
+            e.size = rd32(dir, off + 120) |
+                     (static_cast<uint64_t>(rd32(dir, off + 124)) << 32);
+            entries.push_back(e);
+        }
+    }
+    if (entries.empty()) return fail("This MSI has no readable streams.");
+    // Mini stream (root entry) + miniFAT.
+    std::vector<uint8_t> mini_stream;
+    std::vector<uint32_t> minifat;
+    for (const auto& e : entries)
+        if (e.type == 5)
+            mini_stream = read_chain(e.start, e.size, fat, sector_size,
+                                     nullptr);
+    {
+        auto raw = read_chain(first_minifat, 1ull << 26, fat, sector_size,
+                              nullptr);
+        for (size_t i = 0; i + 4 <= raw.size(); i += 4)
+            minifat.push_back(rd32(raw, i));
+    }
+    std::vector<CabFile> files;
+    std::string cab_problem;
+    size_t cab_no = 0;
+    for (const auto& e : entries) {
+        if (e.type != 2 || e.size == 0) continue;  // streams only
+        std::vector<uint8_t> data =
+            e.size >= cutoff
+                ? read_chain(e.start, e.size, fat, sector_size, nullptr)
+                : read_chain(e.start, e.size, minifat, mini_size,
+                             &mini_stream);
+        if (data.size() < 4 || std::memcmp(data.data(), "MSCF", 4) != 0)
+            continue;
+        std::vector<CabFile> cab_files;
+        std::string problem;
+        std::string prefix = "cab" + std::to_string(++cab_no) + "/";
+        if (parse_cab(data, 0, prefix, cab_files, problem))
+            files.insert(files.end(),
+                         std::make_move_iterator(cab_files.begin()),
+                         std::make_move_iterator(cab_files.end()));
+        else if (cab_problem.empty())
+            cab_problem = problem;
+    }
+    if (files.empty())
+        return fail(cab_problem.empty()
+                        ? "No embedded cabinet was found in this MSI."
+                        : cab_problem + ".");
+    // Single cabinet: drop the cab1/ prefix for a cleaner result.
+    if (cab_no == 1)
+        for (auto& f : files)
+            if (f.name.starts_with("cab1/")) f.name = f.name.substr(5);
+    return write_cab_files(std::move(files),
+                           "MSI package (embedded cabinet)",
+                           out_dir, options, result);
+}
+
 }  // namespace
 
 ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
@@ -734,6 +902,8 @@ ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
     std::vector<ZipEntry> entries;
     std::string problem;
     if (!parse_zip(bytes, entries, problem)) {
+        if (extract_msi_ole(bytes, out_dir, options, result))
+            return result;
         if (extract_cabs(bytes, out_dir, options, result)) return result;
         result.supported = false;
         result.explanation =
