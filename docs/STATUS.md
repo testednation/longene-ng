@@ -33,14 +33,16 @@ What works today (tested, see the test suite):
   claimed device (`longene-host serve`), restarts crashes with
   backoff, stops it on unplug, plain-language give-up
 - Host IPC: daemon forwards Wine-client Open/Ioctl to the
-  supervised host over a per-device Unix socket; host answers
-  Ping/Open and plain-language NotSupported for IOCTLs until
-  driver dispatch routing lands
+  supervised host over a per-device Unix socket
+- Driver dispatch routing: host loads the .sys, calls
+  DriverEntry, and routes IOCTLs into its device-control
+  routine (synthetic .sys serial/echo proven end to end)
 
 What still needs real hardware or deeper work:
 
 - A real vendor dongle/driver end-to-end (only synthetic so far);
-  driver dispatch routing (IOCTL -> vendor dispatch routine)
+  real vendor dispatch against real hardware (IRP translation
+  for genuine DRIVER_OBJECT/IRP layouts)
 - WDFLDR function-table binding for full KMDF drivers
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 micro-VM provisioning (command builder exists)
