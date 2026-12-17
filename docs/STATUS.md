@@ -25,10 +25,16 @@ What works today (tested, see the test suite):
 - Service shim: SCM-like registry + localhost TCP forwarding for
   Sentinel/CodeMeter-style licence services, synthetic service
   proven end to end (`longenectl service-shim`, docs/SERVICE_SHIM.md)
+- Broker daemon: `longened` watches USB plug/unplug, plans and
+  claims devices, heartbeats/releases claims, and serves the
+  Wine-client IPC socket (`--software-dongle` answers with the
+  synthetic dongle; docs/DAEMON.md)
 
 What still needs real hardware or deeper work:
 
-- A real vendor dongle/driver end-to-end (only synthetic so far)
+- A real vendor dongle/driver end-to-end (only synthetic so far);
+  daemon host supervision (starting the sandboxed driver process
+  per claimed device) is the next step
 - WDFLDR function-table binding for full KMDF drivers
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 micro-VM provisioning (command builder exists)
