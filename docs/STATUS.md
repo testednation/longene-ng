@@ -12,7 +12,8 @@ What works today (tested, see the test suite):
 - IRP/PnP engine, object manager, sync/DPC/timers, pool + MDL
 - URB shim + usbfs backend (control/bulk/interrupt/isochronous);
   WinUSB/HID/serial Wine-gap APIs
-- KMDF object model + direct-import Wdf* shims
+- KMDF object model + Wdf* shims + WDFLDR function-table
+  binding (known indices real, rest clean NotSupported stubs)
 - Wine-client IPC protocol + C device client, end-to-end tested
 - Software dongle: synthetic device served over the broker socket,
   try the whole path with no hardware (`longenectl software-dongle`,
@@ -62,7 +63,8 @@ What still needs real hardware or deeper work:
 
 - A real vendor dongle/driver end-to-end (only synthetic so far);
   real vendor dispatch against real hardware
-- WDFLDR function-table binding for full KMDF drivers
+- Full KMDF semantics behind the bound table (queues/requests
+  against real hardware)
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 auto-routing + RemoteApp presentation
 - RS-485 modem-line timing / isochronous streaming on real hardware
