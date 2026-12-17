@@ -115,9 +115,8 @@ __attribute__((ms_abi)) void shim_IoDeleteDevice(void* device) {
 __attribute__((ms_abi)) int32_t shim_IoCreateSymbolicLink(void*, void*) {
     return 0;  // broker records the friendly name; see plan/claiming
 }
-// KMDF direct-import shims (WDFLDR function-table binding is the
-// deeper step; these cover drivers importing Wdf* by name and give
-// them real handles backed by the KMDF model).
+// KMDF shims: direct-import names plus WDFLDR function-table
+// binding below, giving real handles backed by the KMDF model.
 __attribute__((ms_abi)) int32_t shim_WdfDriverCreate(void*, void*, void*,
                                                      void** out_driver) {
     if (!out_driver) return static_cast<int32_t>(NtStatus::InvalidParameter);
@@ -143,10 +142,95 @@ __attribute__((ms_abi)) int32_t shim_WdfIoQueueCreate(void*, void*, void*,
     return *out_queue ? 0
                       : static_cast<int32_t>(NtStatus::InsufficientResources);
 }
-__attribute__((ms_abi)) int32_t shim_WdfVersionBind(void*, void*, void*,
-                                                    void*) {
-    return 0;  // bound; function-table population is the next step
+// WDFLDR function-table binding. Table indices are the public
+// KMDF ABI (wdffuncenum anchors, KMDF 1.33): WdfDeviceCreate 75,
+// WdfDriverCreate 116, WdfIoQueueCreate 152, WdfRequestComplete
+// 263, WdfRequestRetrieveInputBuffer 269,
+// WdfRequestRetrieveOutputBuffer 270. Every other slot is a clean
+// STATUS_NOT_SUPPORTED stub, never a null call.
+__attribute__((ms_abi)) int32_t tbl_WdfDriverCreate(
+    void* /*globals*/, void*, void*, void*, void*, void** out) {
+    if (!out) return 0;  // WDF_NO_HANDLE is legal
+    *out = shim_pool().allocate(PoolType::NonPagedNx, 256, 0x4644574c);
+    return *out ? 0
+                : static_cast<int32_t>(NtStatus::InsufficientResources);
 }
+__attribute__((ms_abi)) int32_t tbl_WdfDeviceCreate(
+    void* /*globals*/, void** /*device_init*/, void*, void** out) {
+    if (!out) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    *out = shim_pool().allocate(PoolType::NonPagedNx, 256, 0x5644574c);
+    return *out ? 0
+                : static_cast<int32_t>(NtStatus::InsufficientResources);
+}
+__attribute__((ms_abi)) int32_t tbl_WdfIoQueueCreate(
+    void* /*globals*/, void*, void*, void*, void** out) {
+    if (!out) return 0;
+    *out = shim_pool().allocate(PoolType::NonPagedNx, 256, 0x5144574c);
+    return *out ? 0
+                : static_cast<int32_t>(NtStatus::InsufficientResources);
+}
+__attribute__((ms_abi)) void tbl_WdfRequestComplete(void*, void*,
+                                                    int32_t) {}
+__attribute__((ms_abi)) int32_t tbl_WdfRequestRetrieveBuffer(
+    void* /*globals*/, void*, size_t length, void** out_buffer,
+    size_t* out_length) {
+    if (!out_buffer)
+        return static_cast<int32_t>(NtStatus::InvalidParameter);
+    size_t size = length ? length : 4096;
+    *out_buffer = shim_pool().allocate(PoolType::NonPagedNx, size,
+                                       0x5244574c /*'LWDR'*/);
+    if (!*out_buffer)
+        return static_cast<int32_t>(NtStatus::InsufficientResources);
+    if (out_length) *out_length = size;
+    return 0;
+}
+__attribute__((ms_abi)) int32_t shim_WdfVersionBind(void*, void*,
+                                                    void* bind_info,
+                                                    void* out_globals) {
+    if (!bind_info)
+        return static_cast<int32_t>(NtStatus::InvalidParameter);
+    auto* info = static_cast<uint8_t*>(bind_info);
+    uint32_t major = *reinterpret_cast<uint32_t*>(info + 16);
+    uint32_t minor = *reinterpret_cast<uint32_t*>(info + 20);
+    uint32_t func_count = *reinterpret_cast<uint32_t*>(info + 32);
+    void** func_table_slot =
+        *reinterpret_cast<void***>(info + 40);
+    if (major != 1)
+        return static_cast<int32_t>(NtStatus::NotSupported);
+    if (func_count == 0 || func_count > 1024) func_count = 458;
+    auto** table = static_cast<void**>(shim_pool().allocate(
+        PoolType::NonPagedNx, func_count * sizeof(void*),
+        0x5444574c /*'LWDT'*/));
+    if (!table)
+        return static_cast<int32_t>(NtStatus::InsufficientResources);
+    for (uint32_t i = 0; i < func_count; ++i)
+        table[i] = reinterpret_cast<void*>(&shim_not_supported);
+    auto set = [&](uint32_t index, void* fn) {
+        if (index < func_count) table[index] = fn;
+    };
+    set(75, reinterpret_cast<void*>(&tbl_WdfDeviceCreate));
+    set(116, reinterpret_cast<void*>(&tbl_WdfDriverCreate));
+    set(152, reinterpret_cast<void*>(&tbl_WdfIoQueueCreate));
+    set(263, reinterpret_cast<void*>(&tbl_WdfRequestComplete));
+    set(269, reinterpret_cast<void*>(&tbl_WdfRequestRetrieveBuffer));
+    set(270, reinterpret_cast<void*>(&tbl_WdfRequestRetrieveBuffer));
+    if (func_table_slot) {
+        // KMDF >= 1.15: FuncTable points at the driver's table
+        // pointer variable; older: it is the table array itself.
+        if (minor >= 15)
+            *func_table_slot = table;
+        else
+            std::memcpy(func_table_slot, table,
+                        func_count * sizeof(void*));
+    }
+    if (out_globals) {
+        void* globals = shim_pool().allocate(PoolType::NonPagedNx, 256,
+                                             0x4744574c /*'LWDG'*/);
+        *static_cast<void**>(out_globals) = globals;
+    }
+    return 0;
+}
+__attribute__((ms_abi)) void shim_WdfVersionUnbind(void*, void*, void*) {}
 }  // extern "C"
 
 }  // namespace
@@ -195,6 +279,8 @@ ShimRegistry ShimRegistry::with_builtins() {
               reinterpret_cast<void*>(&shim_WdfIoQueueCreate));
         r.add(dll, "WdfVersionBind",
               reinterpret_cast<void*>(&shim_WdfVersionBind));
+        r.add(dll, "WdfVersionUnbind",
+              reinterpret_cast<void*>(&shim_WdfVersionUnbind));
     }
     return r;
 }
