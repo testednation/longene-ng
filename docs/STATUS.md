@@ -27,7 +27,9 @@ What works today (tested, see the test suite):
   running them (`longenectl check-installer`,
   docs/DONGLE_MANUFACTURERS.md)
 - Installer payload extraction: unpack ZIP + CAB (Burn) + MSI
-  OLE embedded cabinets (real Guardant INF/.sys/.cat proven)
+  OLE embedded cabinets with real file names/folders restored
+  from the MSI File/Component/Directory tables (real Guardant
+  grdkey.inf/.sys/.cat under Guardant/Drivers proven)
   driver payloads without running vendor code
   (stored + deflate, via zlib when present) and ZIP payloads embedded
   in a PE file, without executing vendor code
