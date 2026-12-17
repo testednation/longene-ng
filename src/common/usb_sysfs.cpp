@@ -48,6 +48,8 @@ std::vector<DeviceInfo> enumerate_usb_sysfs(const std::string& root) {
             info.usb_protocol = static_cast<uint8_t>(proto);
         info.product = read_trim(dir / "product");
         info.manufacturer = read_trim(dir / "manufacturer");
+        info.serial = read_trim(dir / "serial");
+        info.sysfs_path = dir.string();
         devices.push_back(std::move(info));
     }
     return devices;
