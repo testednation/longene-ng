@@ -17,6 +17,8 @@ What works today (tested, see the test suite):
   try the whole path with no hardware (`longenectl software-dongle`,
   docs/SOFTWARE_DONGLE.md)
 - Tier 3/4 readiness checks + micro-VM command planning
+- Tier 4 provisioning: plan + qcow2 creation + autounattend,
+  dry-run by default (`longenectl vm plan|create`, docs/VM.md)
 - Compatibility database (seed entries only)
 - Parser fuzzing: INF/PE/IPC survive hostile input
 - Installer checker: classify vendor dongle installers without
@@ -50,7 +52,7 @@ What still needs real hardware or deeper work:
   for genuine DRIVER_OBJECT/IRP layouts)
 - WDFLDR function-table binding for full KMDF drivers
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
-- Tier 4 micro-VM provisioning (command builder exists)
+- Tier 4 auto-routing + RemoteApp presentation
 - RS-485 modem-line timing on real adapters, isochronous URBs
 
 By design, never: dongle emulation, licence-response synthesis,
