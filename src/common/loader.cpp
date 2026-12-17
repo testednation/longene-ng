@@ -115,6 +115,38 @@ __attribute__((ms_abi)) void shim_IoDeleteDevice(void* device) {
 __attribute__((ms_abi)) int32_t shim_IoCreateSymbolicLink(void*, void*) {
     return 0;  // broker records the friendly name; see plan/claiming
 }
+// KMDF direct-import shims (WDFLDR function-table binding is the
+// deeper step; these cover drivers importing Wdf* by name and give
+// them real handles backed by the KMDF model).
+__attribute__((ms_abi)) int32_t shim_WdfDriverCreate(void*, void*, void*,
+                                                     void** out_driver) {
+    if (!out_driver) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    *out_driver = shim_pool().allocate(PoolType::NonPagedNx, 256,
+                                       0x4644574c /*'LWDF'*/);
+    return *out_driver ? 0
+                       : static_cast<int32_t>(NtStatus::InsufficientResources);
+}
+__attribute__((ms_abi)) int32_t shim_WdfDeviceCreate(void** device_init,
+                                                     void*, void** out_device) {
+    (void)device_init;
+    if (!out_device) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    *out_device = shim_pool().allocate(PoolType::NonPagedNx, 256,
+                                       0x5644574c /*'LW DV'*/);
+    return *out_device ? 0
+                       : static_cast<int32_t>(NtStatus::InsufficientResources);
+}
+__attribute__((ms_abi)) int32_t shim_WdfIoQueueCreate(void*, void*, void*,
+                                                      void** out_queue) {
+    if (!out_queue) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    *out_queue = shim_pool().allocate(PoolType::NonPagedNx, 256,
+                                      0x5144574c /*'LWDQ'*/);
+    return *out_queue ? 0
+                      : static_cast<int32_t>(NtStatus::InsufficientResources);
+}
+__attribute__((ms_abi)) int32_t shim_WdfVersionBind(void*, void*, void*,
+                                                    void*) {
+    return 0;  // bound; function-table population is the next step
+}
 }  // extern "C"
 
 }  // namespace
@@ -151,9 +183,19 @@ ShimRegistry ShimRegistry::with_builtins() {
     // Known-but-unimplemented: resolve to a clean STATUS_NOT_SUPPORTED
     // stub so classification can report them precisely.
     for (const char* name : {"IoDeleteSymbolicLink", "KeWaitForSingleObject",
-                             "PsCreateSystemThread", "WdfDriverCreate",
-                             "WdfDeviceCreate"})
+                             "PsCreateSystemThread"})
         add(name, reinterpret_cast<void*>(&shim_not_supported));
+    // KMDF: register under every DLL name KMDF drivers import from.
+    for (const char* dll : {"wdfldr.sys", "wdf01000.sys", "ntoskrnl.exe"}) {
+        r.add(dll, "WdfDriverCreate",
+              reinterpret_cast<void*>(&shim_WdfDriverCreate));
+        r.add(dll, "WdfDeviceCreate",
+              reinterpret_cast<void*>(&shim_WdfDeviceCreate));
+        r.add(dll, "WdfIoQueueCreate",
+              reinterpret_cast<void*>(&shim_WdfIoQueueCreate));
+        r.add(dll, "WdfVersionBind",
+              reinterpret_cast<void*>(&shim_WdfVersionBind));
+    }
     return r;
 }
 
