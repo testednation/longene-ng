@@ -170,7 +170,7 @@ void test_extract() {
     auto r6 = extract_installer({burn.begin(), burn.end()}, "GrdDrivers.exe",
                                 (base / "out8").string());
     assert(!r6.ok && !r6.supported && r6.kind == "WiX Burn installer");
-    assert(r6.explanation.find("cannot unpack") != std::string::npos);
+    assert(r6.explanation.find("could not unpack") != std::string::npos);
 
     std::string nsis = "MZ....Nullsoft Install System....";
     auto r7 = extract_installer({nsis.begin(), nsis.end()}, "setup.exe",
@@ -184,6 +184,59 @@ void test_extract() {
     assert(r8.next_command.find("extract-installer") != std::string::npos);
     assert(r8.next_command.find("Install.exe") != std::string::npos);
 
+
+    // Burn-like: stored CAB appended after an MZ stub.
+    {
+        auto put16 = [](std::vector<uint8_t>& b, uint16_t v) {
+            b.push_back(v & 0xff); b.push_back(v >> 8);
+        };
+        auto put32 = [](std::vector<uint8_t>& b, uint32_t v) {
+            for (int i = 0; i < 4; ++i) b.push_back((v >> (8 * i)) & 0xff);
+        };
+        std::string inf = "[Version]\n";
+        std::string sys = "MZsys";
+        std::string stream = inf + sys;
+        std::vector<uint8_t> cab = {'M', 'S', 'C', 'F'};
+        put32(cab, 0); put32(cab, 0); put32(cab, 0);
+        size_t coff_files_pos = cab.size(); put32(cab, 0);
+        put32(cab, 0);
+        cab.push_back(3); cab.push_back(1);  // version 1.3
+        put16(cab, 1);  // folders
+        put16(cab, 2);  // files
+        put16(cab, 0);  // flags
+        put16(cab, 0); put16(cab, 0);
+        // folder entry (data offset patched below)
+        size_t folder_pos = cab.size();
+        put32(cab, 0); put16(cab, 1); put16(cab, 0);  // stored
+        uint32_t coff_files = static_cast<uint32_t>(cab.size());
+        cab[coff_files_pos] = coff_files & 0xff;
+        cab[coff_files_pos + 1] = (coff_files >> 8) & 0xff;
+        auto file_entry = [&](uint32_t size, uint32_t start,
+                              const std::string& name) {
+            put32(cab, size); put32(cab, start);
+            put16(cab, 0); put16(cab, 0); put16(cab, 0); put16(cab, 0);
+            cab.insert(cab.end(), name.begin(), name.end());
+            cab.push_back(0);
+        };
+        file_entry(inf.size(), 0, "dongle.inf");
+        file_entry(sys.size(), inf.size(), "dongle.sys");
+        uint32_t data_off = static_cast<uint32_t>(cab.size());
+        cab[folder_pos] = data_off & 0xff;
+        cab[folder_pos + 1] = (data_off >> 8) & 0xff;
+        put32(cab, 0);  // checksum
+        put16(cab, stream.size());
+        put16(cab, stream.size());
+        cab.insert(cab.end(), stream.begin(), stream.end());
+        std::vector<uint8_t> burn = {'M', 'Z'};
+        burn.insert(burn.end(), cab.begin(), cab.end());
+        auto rc = extract_installer(burn, "bundle.exe",
+                                    (base / "outcab").string());
+        assert(rc.ok && rc.extracted_files.size() == 2);
+        assert(rc.driver_package_dirs.size() == 1);
+        assert(rc.next_command.find("longenectl install") !=
+               std::string::npos);
+        assert(slurp(base / "outcab" / "dongle.inf") == inf);
+    }
     fs::remove_all(base);
     std::cout << "extract: ok\n";
 }
