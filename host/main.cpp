@@ -2,6 +2,7 @@
 // .sys, resolve its imports against shims, optionally call DriverEntry.
 #include "longene/loader.hpp"
 #include "longene/pe.hpp"
+#include "longene/host_ipc.hpp"
 #include "longene/sandbox.hpp"
 #include "longene/version.hpp"
 #include "../headers/longene/driver_abi.h"
@@ -74,14 +75,38 @@ static int cmd_load(const char* path, bool call_entry) {
     return sandboxed.entry_called && sandboxed.entry_status == 0 ? 0 : 1;
 }
 
-static int cmd_serve(const char* path) {
-    // Supervised mode: start the driver in its sandbox, then stay
-    // alive until the daemon stops us (unplug / shutdown).
+static int cmd_serve(const char* path, const char* socket_path) {
+    // Supervised mode: start the driver in its sandbox, then answer
+    // IPC forwarded by longened until it stops us (unplug/shutdown).
     int rc = cmd_load(path, true);
     if (rc != 0) return rc;
-    std::cout << "Driver host ready; waiting for requests "
-                 "(Ctrl-C / SIGTERM to stop).\n" << std::flush;
-    for (;;) ::pause();
+    if (!socket_path) {
+        std::cout << "Driver host ready; waiting "
+                     "(Ctrl-C / SIGTERM to stop).\n" << std::flush;
+        for (;;) ::pause();
+    }
+    std::cout << "Driver host ready; answering IPC on " << socket_path
+              << "\n" << std::flush;
+    std::string error = longene::serve_ipc_socket(
+        socket_path, [](const longene::ipc::Message& message) {
+            longene::ipc::Response response;
+            response.request_id = message.request_id;
+            if (message.type == longene::ipc::MessageType::Ping ||
+                message.type == longene::ipc::MessageType::OpenDevice ||
+                message.type == longene::ipc::MessageType::CloseDevice) {
+                response.status = longene::NtStatus::Success;
+            } else {
+                // Honest: driver is loaded and started, but routing
+                // IOCTLs into its dispatch routine is the next step.
+                response.status = longene::NtStatus::NotSupported;
+                response.message =
+                    "the vendor driver is loaded and started, but "
+                    "Longene-ng cannot route requests into it yet";
+            }
+            return response;
+        });
+    if (!error.empty()) std::cerr << error << "\n";
+    return error.empty() ? 0 : 1;
 }
 
 int main(int argc, char** argv) {
@@ -90,7 +115,11 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc >= 3 && std::string(argv[1]) == "inspect") return cmd_inspect(argv[2]);
-    if (argc >= 3 && std::string(argv[1]) == "serve") return cmd_serve(argv[2]);
+    if (argc >= 3 && std::string(argv[1]) == "serve")
+        return cmd_serve(argv[2],
+                         argc >= 5 && std::string(argv[3]) == "--socket"
+                             ? argv[4]
+                             : nullptr);
     if (argc >= 3 && std::string(argv[1]) == "load") {
         bool call_entry = argc >= 4 && std::string(argv[3]) == "--call-entry";
         return cmd_load(argv[2], call_entry);
