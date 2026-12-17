@@ -36,6 +36,9 @@ What works today (tested, see the test suite):
   supervised host over a per-device Unix socket
 - Stable COM naming (identity -> COMn remembered across
   replugs) + RS-485 config (`longenectl com-ports`)
+- Packaging + licensing: CPack .tar.gz/.deb, systemd user unit,
+  udev rule, beginner install doc (docs/PACKAGING.md);
+  LGPL-2.1-or-later finalised, kernel module GPL-2.0
 - Driver dispatch routing: host loads the .sys, calls
   DriverEntry, and routes IOCTLs into its device-control
   routine (synthetic .sys serial/echo proven end to end)
@@ -49,7 +52,6 @@ What still needs real hardware or deeper work:
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 micro-VM provisioning (command builder exists)
 - RS-485 modem-line timing on real adapters, isochronous URBs
-- Packaging (distro packages), final licensing
 
 By design, never: dongle emulation, licence-response synthesis,
 patching out licence checks, whole-machine kernel filters
