@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <csignal>
+#include <unistd.h>
 
 static std::vector<uint8_t> read_file(const char* path) {
     std::ifstream in(path, std::ios::binary);
@@ -72,18 +74,30 @@ static int cmd_load(const char* path, bool call_entry) {
     return sandboxed.entry_called && sandboxed.entry_status == 0 ? 0 : 1;
 }
 
+static int cmd_serve(const char* path) {
+    // Supervised mode: start the driver in its sandbox, then stay
+    // alive until the daemon stops us (unplug / shutdown).
+    int rc = cmd_load(path, true);
+    if (rc != 0) return rc;
+    std::cout << "Driver host ready; waiting for requests "
+                 "(Ctrl-C / SIGTERM to stop).\n" << std::flush;
+    for (;;) ::pause();
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "--version") {
         std::cout << "longene-host " << longene::kVersion << "\n";
         return 0;
     }
     if (argc >= 3 && std::string(argv[1]) == "inspect") return cmd_inspect(argv[2]);
+    if (argc >= 3 && std::string(argv[1]) == "serve") return cmd_serve(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "load") {
         bool call_entry = argc >= 4 && std::string(argv[3]) == "--call-entry";
         return cmd_load(argv[2], call_entry);
     }
     std::cout << "Usage: longene-host inspect <driver.sys>\n"
               << "       longene-host load <driver.sys> [--call-entry]\n"
+              << "       longene-host serve <driver.sys>  (supervised by longened)\n"
               << "       longene-host --version\n";
     return 2;
 }
