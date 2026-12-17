@@ -14,6 +14,8 @@ struct DeviceInfo {
     uint8_t usb_protocol = 0;
     std::string product;
     std::string manufacturer;
+    std::string serial;      // USB serial string, if the device has one
+    std::string sysfs_path;  // e.g. /sys/bus/usb/devices/1-2, if known
 
     bool has_vendor_sys = false;       // INF installs a kernel driver
     bool is_kmdf = false;              // driver imports WDFLDR
