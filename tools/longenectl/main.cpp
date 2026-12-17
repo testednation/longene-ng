@@ -6,6 +6,7 @@
 #include "longene/store.hpp"
 #include "longene/tiers.hpp"
 #include "longene/installer.hpp"
+#include "longene/serial.hpp"
 #include "longene/service_shim.hpp"
 #include "longene/software_dongle.hpp"
 #include "longene/synthetic.hpp"
@@ -363,6 +364,33 @@ static int cmd_service_shim(int argc, char** argv) {
     return 2;
 }
 
+
+static int cmd_com_ports() {
+    const char* home = std::getenv("LONGENE_HOME");
+    std::filesystem::path map_file =
+        home ? std::filesystem::path(home) / "com-ports.txt"
+             : std::filesystem::path(std::getenv("HOME") ? std::getenv("HOME")
+                                                         : ".") /
+                   ".config" / "longene-ng" / "com-ports.txt";
+    ComPortMap map(map_file);
+    auto devices = enumerate_serial();
+    if (devices.empty()) {
+        std::cout << "No USB serial adapters plugged in. When you plug "
+                     "one in,\nit gets a stable COM name here (same "
+                     "adapter, same COM number,\nevery time).\n";
+        if (!map.assignments().empty()) {
+            std::cout << "Remembered:\n";
+            for (const auto& [identity, number] : map.assignments())
+                std::cout << "  COM" << number << "  " << identity << "\n";
+        }
+        return 0;
+    }
+    for (const auto& device : devices)
+        std::cout << map.com_name(device) << "  /dev/" << device.tty
+                  << "  " << device.identity << "\n";
+    return 0;
+}
+
 static int cmd_plan() {
     DriverStore store(default_store_path());
     auto installed = store.list();
@@ -439,6 +467,7 @@ int main(int argc, char** argv) {
     if (cmd == "plan") return cmd_plan();
     if (cmd == "check-installer") return cmd_check_installer(argc, argv);
     if (cmd == "service-shim") return cmd_service_shim(argc, argv);
+    if (cmd == "com-ports") return cmd_com_ports();
     if (cmd == "install") {
         bool force = argc >= 4 && std::string(argv[argc - 1]) == "--force";
         if (argc >= 3) return cmd_install(argv[2], force);
