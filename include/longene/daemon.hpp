@@ -79,6 +79,7 @@ struct DaemonOptions {
     int max_polls = 0;         // 0 = run until Ctrl-C (tests set this)
     int max_messages = 0;      // 0 = unlimited IPC requests (tests)
     bool software_dongle = false;  // synthetic dongle answers IPC
+    std::string host_program = "longene-host";  // supervised per device
 };
 
 // The daemon itself: watcher + IPC socket server in one loop.
