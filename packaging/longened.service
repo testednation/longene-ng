@@ -1,0 +1,11 @@
+[Unit]
+Description=Longene-ng broker daemon (dongles + industrial hardware)
+Documentation=https://gitlab.com/ibay770/longene-ng
+
+[Service]
+ExecStart=/usr/bin/longened
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
