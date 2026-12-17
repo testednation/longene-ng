@@ -139,8 +139,9 @@ InstallerReport analyze_installer(const std::vector<uint8_t>& bytes,
     } else if (has_ext(".inf") && has_ext(".sys")) {
         report.verdict = InstallerVerdict::InfPackage;
         report.explanation =
-            "This contains an INF driver package. Extract it, then "
-            "'longenectl install <folder>' hash-pins it and the "
+            "This contains an INF driver package. Unpack it with "
+            "'longenectl extract-installer <file>' (nothing is run), "
+            "then 'longenectl install <folder>' hash-pins it and the "
             "sandboxed hosted-driver path can use it with the real "
             "dongle plugged in.";
     } else if (driverless && !has_ext(".sys")) {
@@ -164,6 +165,486 @@ InstallerReport analyze_installer(const std::vector<uint8_t>& bytes,
             ") and try the maker's official download page.";
     }
     return report;
+}
+
+}  // namespace longene
+
+// ------------------------------------------------------------------
+// Payload extraction. See installer.hpp for the safety rules.
+// ------------------------------------------------------------------
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#ifdef LONGENE_HAVE_ZLIB
+#include <zlib.h>
+#endif
+
+namespace longene {
+namespace {
+
+namespace fs = std::filesystem;
+
+uint16_t rd16(const std::vector<uint8_t>& b, size_t off) {
+    return static_cast<uint16_t>(b[off] | (b[off + 1] << 8));
+}
+uint32_t rd32(const std::vector<uint8_t>& b, size_t off) {
+    return static_cast<uint32_t>(b[off]) |
+           (static_cast<uint32_t>(b[off + 1]) << 8) |
+           (static_cast<uint32_t>(b[off + 2]) << 16) |
+           (static_cast<uint32_t>(b[off + 3]) << 24);
+}
+
+uint32_t crc32_of(const uint8_t* data, size_t len, uint32_t crc = 0) {
+#ifdef LONGENE_HAVE_ZLIB
+    return static_cast<uint32_t>(::crc32(crc, data, static_cast<uInt>(len)));
+#else
+    crc = ~crc;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int k = 0; k < 8; ++k)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+#endif
+}
+
+struct ZipEntry {
+    std::string name;        // normalised, '/'-separated, relative
+    uint16_t method = 0;     // 0 stored, 8 deflate
+    uint32_t crc = 0;
+    uint64_t comp_size = 0;
+    uint64_t size = 0;
+    size_t local_offset = 0; // absolute in `bytes`
+    bool is_dir = false;
+};
+
+// Normalise an archive entry name, or return "" if it is unsafe:
+// absolute paths, drive letters, ".." traversal, NUL bytes.
+std::string safe_entry_name(const std::string& raw, bool& is_dir) {
+    is_dir = !raw.empty() && (raw.back() == '/' || raw.back() == '\\');
+    if (raw.empty() || raw.find('\0') != std::string::npos) return "";
+    std::string name = raw;
+    std::replace(name.begin(), name.end(), '\\', '/');
+    if (name.front() == '/') return "";
+    if (name.size() >= 2 && std::isalpha(static_cast<unsigned char>(name[0])) &&
+        name[1] == ':')
+        return "";
+    std::string out;
+    size_t pos = 0;
+    while (pos <= name.size()) {
+        size_t slash = name.find('/', pos);
+        std::string part = name.substr(
+            pos, slash == std::string::npos ? std::string::npos : slash - pos);
+        if (part == "..") return "";
+        if (!part.empty() && part != ".") {
+            if (!out.empty()) out += '/';
+            out += part;
+        }
+        if (slash == std::string::npos) break;
+        pos = slash + 1;
+    }
+    return out;
+}
+
+// Find and parse the ZIP central directory. Works for a plain ZIP and
+// for a ZIP payload embedded after a PE stub (self-extracting style):
+// the end-of-central-directory record tells us where the archive
+// really starts. Returns false with a plain-language reason.
+bool parse_zip(const std::vector<uint8_t>& bytes,
+               std::vector<ZipEntry>& entries, std::string& problem) {
+    if (bytes.size() < 22) { problem = "file is too small to be a ZIP archive"; return false; }
+    size_t scan = std::min<size_t>(bytes.size(), 22 + 65535);
+    size_t eocd = SIZE_MAX;
+    for (size_t i = bytes.size() - 22 + 1; i-- > bytes.size() - scan;) {
+        if (bytes[i] == 'P' && bytes[i + 1] == 'K' && bytes[i + 2] == 5 &&
+            bytes[i + 3] == 6 &&
+            i + 22 + rd16(bytes, i + 20) == bytes.size()) {
+            eocd = i;
+            break;
+        }
+        if (i == 0) break;
+    }
+    if (eocd == SIZE_MAX) {
+        problem = "no ZIP directory found at the end of the file";
+        return false;
+    }
+    uint32_t count = rd16(bytes, eocd + 10);
+    uint32_t cd_size = rd32(bytes, eocd + 12);
+    uint32_t cd_offset = rd32(bytes, eocd + 16);
+    if (count == 0xffff || cd_size == 0xffffffffu || cd_offset == 0xffffffffu) {
+        problem = "ZIP64 archives are not supported yet; re-zip the driver "
+                  "folder with a plain ZIP or ask the maker for the INF folder";
+        return false;
+    }
+    if (cd_offset > eocd || cd_size > eocd - cd_offset) {
+        problem = "the ZIP directory points outside the file (corrupt archive?)";
+        return false;
+    }
+    // Bytes before the archive proper (a PE stub, usually).
+    size_t zip_start = eocd - cd_size - cd_offset;
+    size_t pos = zip_start + cd_offset;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (pos + 46 > eocd || std::memcmp(&bytes[pos], "PK\x01\x02", 4) != 0) {
+            problem = "the ZIP directory is corrupt";
+            return false;
+        }
+        ZipEntry e;
+        uint16_t flags = rd16(bytes, pos + 8);
+        e.method = rd16(bytes, pos + 10);
+        e.crc = rd32(bytes, pos + 16);
+        e.comp_size = rd32(bytes, pos + 20);
+        e.size = rd32(bytes, pos + 24);
+        uint16_t name_len = rd16(bytes, pos + 28);
+        uint16_t extra_len = rd16(bytes, pos + 30);
+        uint16_t comment_len = rd16(bytes, pos + 32);
+        uint32_t ext_attrs = rd32(bytes, pos + 38);
+        e.local_offset = zip_start + rd32(bytes, pos + 42);
+        if (pos + 46 + name_len + extra_len + comment_len > eocd) {
+            problem = "the ZIP directory is corrupt";
+            return false;
+        }
+        std::string raw(reinterpret_cast<const char*>(&bytes[pos + 46]), name_len);
+        e.name = safe_entry_name(raw, e.is_dir);
+        if (e.name.empty() && !e.is_dir) {
+            problem = "unsafe file name in archive: '" + raw +
+                      "' (absolute paths and '..' are refused)";
+            return false;
+        }
+        if (flags & 1) {
+            problem = "entry '" + raw + "' is password-protected; Longene-ng "
+                      "cannot open it. Ask the maker for an unprotected "
+                      "driver package";
+            return false;
+        }
+        // Unix symlink entries could point outside the output folder.
+        if (((ext_attrs >> 16) & 0xf000) == 0xa000) {
+            problem = "entry '" + raw + "' is a symbolic link; links are "
+                      "refused so nothing can point outside the output folder";
+            return false;
+        }
+        if (!e.is_dir && e.method != 0 && e.method != 8) {
+            problem = "entry '" + raw + "' uses compression method " +
+                      std::to_string(e.method) +
+                      ", which Longene-ng does not support (stored and "
+                      "deflate only)";
+            return false;
+        }
+        entries.push_back(e);
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    return true;
+}
+
+// Decompress one entry's data into `out`, verifying size and CRC.
+bool inflate_entry(const ZipEntry& e,
+                   const uint8_t* data, std::ofstream& out, std::string& problem) {
+    uint64_t written = 0;
+    uint32_t crc = 0;
+    auto emit = [&](const uint8_t* p, size_t n) {
+        out.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n));
+        crc = crc32_of(p, n, crc);
+        written += n;
+    };
+    if (e.method == 0) {
+        if (e.comp_size != e.size) { problem = "stored entry size mismatch"; return false; }
+        emit(data, static_cast<size_t>(e.size));
+    } else {
+#ifdef LONGENE_HAVE_ZLIB
+        z_stream zs{};
+        zs.next_in = const_cast<Bytef*>(data);
+        zs.avail_in = static_cast<uInt>(e.comp_size);
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+            problem = "could not start the decompressor";
+            return false;
+        }
+        uint8_t buf[65536];
+        int rc = Z_OK;
+        while (rc == Z_OK) {
+            zs.next_out = buf;
+            zs.avail_out = sizeof(buf);
+            rc = inflate(&zs, Z_NO_FLUSH);
+            size_t produced = sizeof(buf) - zs.avail_out;
+            if (produced) emit(buf, produced);
+            if (written > e.size) break;
+        }
+        inflateEnd(&zs);
+        if (rc != Z_STREAM_END) {
+            problem = "decompression failed (corrupt archive?)";
+            return false;
+        }
+#else
+        problem = "this build has no zlib, so deflate-compressed entries "
+                  "cannot be unpacked (stored entries still work). "
+                  "Install zlib and rebuild, or re-zip without compression";
+        return false;
+#endif
+    }
+    if (written != e.size) {
+        problem = "extracted size does not match the archive directory";
+        return false;
+    }
+    if (crc != e.crc) {
+        problem = "checksum mismatch (corrupt archive?)";
+        return false;
+    }
+    return out.good();
+}
+
+std::string shell_quote(const std::string& s) {
+    if (s.find_first_of(" \t'\"$`\\") == std::string::npos) return s;
+    std::string q = "'";
+    for (char c : s) q += (c == '\'') ? "'\\''" : std::string(1, c);
+    return q + "'";
+}
+
+std::string unsupported_guidance(const std::string& kind) {
+    if (kind == "MSI package")
+        return "This is a Windows Installer (MSI) package. Longene-ng "
+               "cannot unpack MSI files yet, and it will not run them. "
+               "Ask the maker for the plain INF driver folder, or on a "
+               "Windows PC (or disposable Windows VM) run "
+               "'msiexec /a <file>.msi' to unpack it without installing, "
+               "then copy the folder with the .inf/.sys files here and "
+               "run 'longenectl install <folder>'.";
+    if (kind == "WiX Burn installer")
+        return "This is a WiX Burn bundle: the real payload (usually an "
+               "MSI) is compressed inside and Longene-ng cannot unpack "
+               "it yet. It will not run the installer. Ask the maker "
+               "for the standalone MSI or INF driver folder, or unpack "
+               "it on a Windows PC / disposable Windows VM (the bundle "
+               "supports a layout/extract switch), then bring the "
+               ".inf/.sys folder here.";
+    if (kind == "NSIS installer")
+        return "This is an NSIS installer. Longene-ng cannot unpack "
+               "NSIS payloads yet and will not run the installer. Ask "
+               "the maker for the plain INF driver folder, or extract "
+               "it in a disposable Windows/Wine setup and copy the "
+               ".inf/.sys folder here.";
+    if (kind == "Inno Setup installer")
+        return "This is an Inno Setup installer. Longene-ng cannot "
+               "unpack Inno payloads yet and will not run the "
+               "installer. The 'innoextract' tool can unpack many Inno "
+               "installers without running them; or ask the maker for "
+               "the plain INF driver folder.";
+    if (kind == "InstallShield installer")
+        return "This is an InstallShield installer. Longene-ng cannot "
+               "unpack InstallShield cabinets yet and will not run the "
+               "installer. Ask the maker for the plain INF driver "
+               "folder, or extract it in a disposable Windows/Wine "
+               "setup and copy the .inf/.sys folder here.";
+    return "Longene-ng cannot unpack this kind of file yet, and it "
+           "will not run vendor installers. If the maker offers a ZIP "
+           "or a plain INF driver folder, download that instead; ZIP "
+           "payloads (including self-extracting ZIPs) extract with "
+           "this same command.";
+}
+
+}  // namespace
+
+ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
+                                const std::string& filename,
+                                const std::string& out_dir,
+                                const ExtractOptions& options) {
+    ExtractResult result;
+    result.out_dir = out_dir;
+    auto report = analyze_installer(bytes, filename);
+    result.kind = report.kind;
+
+    std::vector<ZipEntry> entries;
+    std::string problem;
+    if (!parse_zip(bytes, entries, problem)) {
+        result.supported = false;
+        result.explanation =
+            "Nothing was extracted and nothing was run. " +
+            unsupported_guidance(report.kind) +
+            " (Detail: " + problem + ".)";
+        return result;
+    }
+    result.supported = true;
+    result.kind = (bytes.size() >= 4 && bytes[0] == 'P' && bytes[1] == 'K')
+                      ? "ZIP archive"
+                      : "self-extracting ZIP (embedded in a Windows program)";
+
+    // Caps first: a hostile archive gets refused before any write.
+    if (entries.size() > options.max_entries) {
+        result.explanation = "Refused: the archive has " +
+            std::to_string(entries.size()) + " entries, over the safety "
+            "limit of " + std::to_string(options.max_entries) +
+            ". Nothing was written.";
+        return result;
+    }
+    uint64_t total = 0;
+    std::set<std::string> seen_names;
+    for (const auto& e : entries) {
+        if (e.is_dir) continue;
+        if (!seen_names.insert(lower(e.name)).second) {
+            result.rejected_entries.push_back(e.name);
+            result.explanation = "Refused: the archive contains '" + e.name +
+                "' twice. Nothing was written.";
+            return result;
+        }
+        if (e.size > options.max_entry_bytes) {
+            result.explanation = "Refused: '" + e.name + "' would unpack to " +
+                std::to_string(e.size) + " bytes, over the per-file safety "
+                "limit. Nothing was written.";
+            return result;
+        }
+        total += e.size;
+        if (total > options.max_total_bytes) {
+            result.explanation = "Refused: the archive would unpack to more "
+                "than the safety limit of " +
+                std::to_string(options.max_total_bytes) +
+                " bytes in total. Nothing was written.";
+            return result;
+        }
+    }
+
+    // Output folder: fresh/empty, or --force. Never overwrite quietly,
+    // and never follow a symlinked folder inside it to outside.
+    std::error_code ec;
+    fs::path out(out_dir);
+    if (fs::exists(out, ec) && !fs::is_directory(out, ec)) {
+        result.explanation = "Refused: '" + out_dir +
+            "' exists and is not a folder. Nothing was written.";
+        return result;
+    }
+    if (fs::is_directory(out, ec) && !fs::is_empty(out, ec) && !options.force) {
+        result.explanation = "Refused: the output folder '" + out_dir +
+            "' already has files in it, and Longene-ng will not "
+            "overwrite them. Pick an empty folder with --out <dir>, or "
+            "add --force if replacing those files is really what you want.";
+        return result;
+    }
+    for (const auto& e : entries) {
+        if (e.is_dir) continue;
+        fs::path target = out / fs::path(e.name);
+        // No symlinked component between out_dir and the target.
+        fs::path walk = out;
+        for (const auto& part : fs::path(e.name).parent_path()) {
+            walk /= part;
+            if (fs::is_symlink(walk, ec)) {
+                result.explanation = "Refused: '" + walk.string() +
+                    "' is a symbolic link, so writing through it could "
+                    "land outside the output folder. Nothing was written.";
+                return result;
+            }
+        }
+        if (fs::is_symlink(target, ec) ||
+            (fs::exists(target, ec) && !fs::is_regular_file(target, ec))) {
+            result.explanation = "Refused: '" + target.string() +
+                "' already exists and is not a plain file. "
+                "Nothing was written.";
+            return result;
+        }
+        if (fs::exists(target, ec) && !options.force) {
+            result.explanation = "Refused: '" + target.string() +
+                "' already exists and will not be overwritten. "
+                "Use --out <empty folder> or --force.";
+            return result;
+        }
+    }
+
+    fs::create_directories(out, ec);
+    if (ec) {
+        result.explanation = "Could not create the output folder '" +
+            out_dir + "': " + ec.message();
+        return result;
+    }
+
+    for (const auto& e : entries) {
+        fs::path target = out / fs::path(e.name);
+        if (e.is_dir) {
+            fs::create_directories(target, ec);
+            continue;
+        }
+        // Local header: find where this entry's data really starts.
+        size_t lo = e.local_offset;
+        if (lo + 30 > bytes.size() ||
+            std::memcmp(&bytes[lo], "PK\x03\x04", 4) != 0) {
+            result.explanation = "Stopped at '" + e.name +
+                "': its data header is missing (corrupt archive?). "
+                "Files already extracted were left in '" + out_dir + "'.";
+            return result;
+        }
+        size_t data_off = lo + 30 + rd16(bytes, lo + 26) + rd16(bytes, lo + 28);
+        if (data_off > bytes.size() || e.comp_size > bytes.size() - data_off) {
+            result.explanation = "Stopped at '" + e.name +
+                "': its data runs past the end of the file (corrupt "
+                "archive?). Files already extracted were left in '" +
+                out_dir + "'.";
+            return result;
+        }
+        fs::create_directories(target.parent_path(), ec);
+        std::ofstream file(target, std::ios::binary | std::ios::trunc);
+        if (!file) {
+            result.explanation = "Stopped at '" + e.name +
+                "': cannot write '" + target.string() + "'.";
+            return result;
+        }
+        std::string why;
+        if (!inflate_entry(e, &bytes[data_off], file, why)) {
+            file.close();
+            fs::remove(target, ec);
+            result.explanation = "Stopped at '" + e.name + "': " + why +
+                ". The partial file was removed; files already "
+                "extracted were left in '" + out_dir + "'.";
+            return result;
+        }
+        file.close();
+        result.extracted_files.push_back(e.name);
+    }
+
+    result.ok = true;
+    // Which folders hold an INF driver package (INF + .sys together)?
+    std::map<std::string, std::pair<bool, bool>> by_dir;
+    std::vector<std::string> nested;
+    for (const auto& name : result.extracted_files) {
+        std::string dir = fs::path(name).parent_path().string();
+        if (ends_with_ci(name, ".inf")) by_dir[dir].first = true;
+        if (ends_with_ci(name, ".sys")) by_dir[dir].second = true;
+        if (ends_with_ci(name, ".zip") || ends_with_ci(name, ".exe") ||
+            ends_with_ci(name, ".msi"))
+            nested.push_back(name);
+    }
+    for (const auto& [dir, flags] : by_dir)
+        if (flags.first)
+            result.driver_package_dirs.push_back(
+                dir.empty() ? out_dir : (out / dir).string());
+
+    std::string summary = "Extracted " +
+        std::to_string(result.extracted_files.size()) + " file(s) to '" +
+        out_dir + "' without running any vendor code.";
+    if (!result.driver_package_dirs.empty()) {
+        result.next_command =
+            "longenectl install " + shell_quote(result.driver_package_dirs[0]);
+        result.explanation = summary + " Found " +
+            std::to_string(result.driver_package_dirs.size()) +
+            " INF driver package folder(s). Next step:\n  " +
+            result.next_command +
+            "\nThat hash-pins the driver so the hosted-driver path can "
+            "use it with the real dongle plugged in.";
+        if (result.driver_package_dirs.size() > 1) {
+            result.explanation += "\nOther driver folders found:";
+            for (size_t i = 1; i < result.driver_package_dirs.size(); ++i)
+                result.explanation += "\n  longenectl install " +
+                                      shell_quote(result.driver_package_dirs[i]);
+        }
+    } else if (!nested.empty()) {
+        result.next_command = "longenectl extract-installer " +
+            shell_quote((out / nested[0]).string());
+        result.explanation = summary +
+            " No INF driver package was directly inside, but it "
+            "contained another installer/archive. Next step:\n  " +
+            result.next_command;
+    } else {
+        result.explanation = summary +
+            " No INF driver package (.inf/.sys) was inside, so there "
+            "is nothing for 'longenectl install' to install yet. "
+            "Check the maker's download page for the driver package "
+            "itself, not just a setup program.";
+    }
+    return result;
 }
 
 }  // namespace longene
