@@ -1,10 +1,13 @@
 #include "longene/loader.hpp"
 #include "longene/irp.hpp"
+#include "longene/kernel.hpp"
 #include "longene/memory.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <memory>
+#include <unordered_map>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -74,6 +77,44 @@ __attribute__((ms_abi)) void shim_RtlCopyMemory(void* dst, const void* src,
 __attribute__((ms_abi)) int32_t shim_not_supported() {
     return static_cast<int32_t>(NtStatus::NotSupported);
 }
+// KeInitializeEvent/KeSetEvent/KeClearEvent backed by M1 events,
+// keyed by the driver's KEVENT pointer.
+std::unordered_map<void*, std::unique_ptr<kernel::KernelEvent>>& shim_events() {
+    static std::unordered_map<void*, std::unique_ptr<kernel::KernelEvent>> events;
+    return events;
+}
+__attribute__((ms_abi)) void shim_KeInitializeEvent(void* event, int type,
+                                                    int state) {
+    // EVENT_TYPE: 0 = Notification (manual reset), 1 = Synchronization.
+    shim_events()[event] =
+        std::make_unique<kernel::KernelEvent>(type == 0, state != 0);
+}
+__attribute__((ms_abi)) int32_t shim_KeSetEvent(void* event, int, int) {
+    auto it = shim_events().find(event);
+    if (it != shim_events().end()) it->second->set();
+    return 0;
+}
+__attribute__((ms_abi)) void shim_KeClearEvent(void* event) {
+    auto it = shim_events().find(event);
+    if (it != shim_events().end()) it->second->reset();
+}
+// IoCreateDevice: allocate a zeroed device-object block the driver
+// can use; the broker owns naming/claiming separately.
+__attribute__((ms_abi)) int32_t shim_IoCreateDevice(void*, uint32_t ext_size,
+                                                    void*, uint32_t, uint32_t,
+                                                    int, void** out_device) {
+    if (!out_device) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    *out_device = shim_pool().allocate(PoolType::NonPagedNx,
+                                       512 + ext_size, 0x5645444c /*'LDEV'*/);
+    return *out_device ? 0
+                       : static_cast<int32_t>(NtStatus::InsufficientResources);
+}
+__attribute__((ms_abi)) void shim_IoDeleteDevice(void* device) {
+    shim_pool().free(device);
+}
+__attribute__((ms_abi)) int32_t shim_IoCreateSymbolicLink(void*, void*) {
+    return 0;  // broker records the friendly name; see plan/claiming
+}
 }  // extern "C"
 
 }  // namespace
@@ -100,13 +141,18 @@ ShimRegistry ShimRegistry::with_builtins() {
     add("DbgPrint", reinterpret_cast<void*>(&shim_DbgPrint));
     add("RtlZeroMemory", reinterpret_cast<void*>(&shim_RtlZeroMemory));
     add("RtlCopyMemory", reinterpret_cast<void*>(&shim_RtlCopyMemory));
+    add("KeInitializeEvent", reinterpret_cast<void*>(&shim_KeInitializeEvent));
+    add("KeSetEvent", reinterpret_cast<void*>(&shim_KeSetEvent));
+    add("KeClearEvent", reinterpret_cast<void*>(&shim_KeClearEvent));
+    add("IoCreateDevice", reinterpret_cast<void*>(&shim_IoCreateDevice));
+    add("IoDeleteDevice", reinterpret_cast<void*>(&shim_IoDeleteDevice));
+    add("IoCreateSymbolicLink",
+        reinterpret_cast<void*>(&shim_IoCreateSymbolicLink));
     // Known-but-unimplemented: resolve to a clean STATUS_NOT_SUPPORTED
     // stub so classification can report them precisely.
-    for (const char* name : {"IoCreateDevice", "IoCreateSymbolicLink",
-                             "IoDeleteDevice", "IoDeleteSymbolicLink",
-                             "KeInitializeEvent", "KeSetEvent",
-                             "KeWaitForSingleObject", "PsCreateSystemThread",
-                             "WdfDriverCreate", "WdfDeviceCreate"})
+    for (const char* name : {"IoDeleteSymbolicLink", "KeWaitForSingleObject",
+                             "PsCreateSystemThread", "WdfDriverCreate",
+                             "WdfDeviceCreate"})
         add(name, reinterpret_cast<void*>(&shim_not_supported));
     return r;
 }
