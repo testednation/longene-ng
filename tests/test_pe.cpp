@@ -6,6 +6,7 @@ using namespace longene;
 
 void test_classify();  // from test_classify.cpp
 void test_irp();       // from test_irp.cpp
+void test_kernel();    // from test_kernel.cpp
 
 static std::vector<uint8_t> make_pe(uint16_t machine, uint16_t magic) {
     std::vector<uint8_t> b(512, 0);
@@ -51,6 +52,7 @@ int main() {
     test_classify();
     test_pe();
     test_irp();
+    test_kernel();
     std::cout << "all tests passed\n";
     return 0;
 }

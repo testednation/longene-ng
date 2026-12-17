@@ -31,6 +31,9 @@ enum class NtStatus : int32_t {
     NotSupported = static_cast<int32_t>(0xC00000BB),
     Timeout = static_cast<int32_t>(0xC00000B5),
     BufferTooSmall = static_cast<int32_t>(0xC0000023),
+    InvalidHandle = static_cast<int32_t>(0xC0000008),
+    ObjectNameNotFound = static_cast<int32_t>(0xC0000034),
+    ObjectNameCollision = static_cast<int32_t>(0xC0000035),
 };
 
 const char* status_name(NtStatus status);

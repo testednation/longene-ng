@@ -1,6 +1,7 @@
 // longenectl -- user CLI. M0: probe / doctor / install-scan / run --dry-run.
 #include "longene/classify.hpp"
 #include "longene/irp.hpp"
+#include "longene/kernel.hpp"
 #include "longene/synthetic.hpp"
 #include "longene/usb.hpp"
 #include "longene/version.hpp"
@@ -57,7 +58,21 @@ static int cmd_demo() {
     std::cout << "   Answer came back intact: "
               << (out == check ? "yes" : "NO") << ".\n";
 
-    std::cout << "4. You unplug the dongle mid-work. Nothing crashes; the\n"
+    std::cout << "4. Behind the scenes, the driver uses named objects,\n"
+              << "   events and timers -- the same building blocks a real\n"
+              << "   Windows driver expects (new in 0.2.0):\n";
+    {
+        kernel::ObjectManager objects;
+        kernel::Handle handle;
+        objects.create(R"(\Device\SyntheticDongle0)", kernel::ObjectType::Device, handle);
+        objects.create_symbolic_link(R"(\DosDevices\DNG0)", R"(\Device\SyntheticDongle0)");
+        kernel::Handle opened;
+        auto ost = objects.open(R"(\DosDevices\DNG0)", opened);
+        std::cout << "   Program opens the friendly name, reaches the device: "
+                  << status_explain(ost) << ".\n\n";
+    }
+
+    std::cout << "5. You unplug the dongle mid-work. Nothing crashes; the\n"
               << "   program just gets a clear message:\n";
     engine.pnp(synthetic::kDevicePath, PnpMinor::SurpriseRemoval);
     st = engine.device_io_control(synthetic::kDevicePath,

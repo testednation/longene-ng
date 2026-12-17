@@ -14,6 +14,9 @@ const char* status_name(NtStatus s) {
         case NtStatus::NotSupported: return "STATUS_NOT_SUPPORTED";
         case NtStatus::Timeout: return "STATUS_TIMEOUT";
         case NtStatus::BufferTooSmall: return "STATUS_BUFFER_TOO_SMALL";
+        case NtStatus::InvalidHandle: return "STATUS_INVALID_HANDLE";
+        case NtStatus::ObjectNameNotFound: return "STATUS_OBJECT_NAME_NOT_FOUND";
+        case NtStatus::ObjectNameCollision: return "STATUS_OBJECT_NAME_COLLISION";
     }
     return "STATUS_UNKNOWN";
 }
@@ -34,6 +37,12 @@ std::string status_explain(NtStatus s) {
             return "the device did not answer in time -- check the cable/hub and retry";
         case NtStatus::BufferTooSmall:
             return "the reply did not fit; the program needs a bigger buffer";
+        case NtStatus::InvalidHandle:
+            return "that device handle is no longer valid -- reopen the device";
+        case NtStatus::ObjectNameNotFound:
+            return "that device could not be found -- is it plugged in?";
+        case NtStatus::ObjectNameCollision:
+            return "something with that name already exists";
     }
     return "unknown error";
 }
