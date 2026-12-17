@@ -25,7 +25,8 @@ What works today (tested, see the test suite):
 - Installer checker: classify vendor dongle installers without
   running them (`longenectl check-installer`,
   docs/DONGLE_MANUFACTURERS.md)
-- Installer payload extraction: unpack ZIP + CAB (Burn/MSI)
+- Installer payload extraction: unpack ZIP + CAB (Burn) + MSI
+  OLE embedded cabinets (real Guardant INF/.sys/.cat proven)
   driver payloads without running vendor code
   (stored + deflate, via zlib when present) and ZIP payloads embedded
   in a PE file, without executing vendor code
