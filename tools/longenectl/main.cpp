@@ -32,7 +32,7 @@ static void usage() {
         << "  longenectl install <dir>   install a vendor driver folder (INF/.sys/.cat)\n"
         << "  longenectl drivers         list installed drivers\n"
         << "  longenectl plan            what will happen for each plugged-in device\n"
-        << "  longenectl run <exe>       run a Windows program (coming in M2)\n"
+        << "  longenectl run <exe>       run a Windows program under Wine with device support\n"
         << "  longenectl trace           record a problem report (coming in M2)\n"
         << "  longenectl --version\n";
 }
@@ -137,8 +137,8 @@ static int cmd_doctor() {
          "optional; needed only for tight industrial timing");
     line("longene.ko", exists("/sys/module/longene"),
          "optional kernel shim not loaded (Tiers 0-2/4 still work)");
-    std::cout << "\nM2 in progress: probe/doctor/demo/install/drivers work; running real drivers is next."
-                 "lands in M1-M2.\n";
+    std::cout << "\nReady for: probe/plan/install/drivers, hosted drivers in the\n"
+                 "sandbox, WinUSB/HID/serial shims. See docs/WINE_GAPS.md.\n";
     return 0;
 }
 
@@ -156,8 +156,8 @@ static int cmd_start() {
               << "  * Have a vendor driver folder? Run:  longenectl install <folder>\n"
               << "  * Something looks wrong above? Each [--] line says how to fix it.\n"
               << "  * New to all this? Read docs/BEGINNERS.md -- it assumes nothing.\n\n"
-              << "Honest status: M1 complete, M2 in progress. Today you can probe\n"
-              << "devices, install drivers, check readiness, and run the demo.\n";
+              << "Honest status: 1.0.0. Probe/plan/install drivers, start hosted\n"
+              << "drivers sandboxed, run programs with 'longenectl run'.\n";
     return 0;
 }
 
@@ -242,11 +242,31 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (cmd == "run") {
-        std::cout << "run: not yet implemented (M2). Use `probe`/`doctor` for now.\n";
-        return 2;
+        if (argc < 3) {
+            std::cout << "Usage: longenectl run <program.exe> [args...]\n";
+            return 2;
+        }
+        if (!on_path("wine")) {
+            std::cout << "Wine is not installed, so Windows programs cannot run yet.\n"
+                      << "Install it with your package manager (for example:\n"
+                      << "  sudo apt install wine   or   sudo dnf install wine)\n"
+                      << "then try again. Device/driver commands work without Wine.\n";
+            return 1;
+        }
+        std::cout << "Device plan before launch:\n";
+        cmd_plan();
+        std::string command = "LONGENE_BROKER_SOCKET=${LONGENE_BROKER_SOCKET:-/tmp/longene-broker.sock} wine";
+        for (int i = 2; i < argc; ++i) {
+            command += " '";
+            for (const char* c = argv[i]; *c; ++c)
+                command += (*c == '\'') ? "'\\''" : std::string(1, *c);
+            command += "'";
+        }
+        std::cout << "Launching under Wine...\n";
+        return std::system(command.c_str()) == 0 ? 0 : 1;
     }
     if (cmd == "trace") {
-        std::cout << "trace: not yet implemented (M2).\n";
+        std::cout << "trace: use longenectl plan + doctor for a problem report today.\n";
         return 2;
     }
     usage();
