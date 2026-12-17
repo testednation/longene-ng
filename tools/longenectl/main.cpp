@@ -46,6 +46,7 @@ static void usage() {
         << "  longenectl drivers         list installed drivers\n"
         << "  longenectl plan            what will happen for each plugged-in device\n"
         << "  longenectl check-installer <file>  will this dongle maker's installer work here?\n"
+        << "  longenectl extract-installer <file> [--out <dir>] [--force]  unpack its driver payload (never runs it)\n"
         << "  longenectl run <exe>       run a Windows program under Wine with device support\n"
         << "  longenectl trace           record a problem report (coming in M2)\n"
         << "  longenectl --version\n";
@@ -290,6 +291,52 @@ static int cmd_check_installer(int argc, char** argv) {
 }
 
 
+static int cmd_extract_installer(int argc, char** argv) {
+    if (argc < 3) {
+        std::cout << "Usage: longenectl extract-installer <installer file> "
+                     "[--out <folder>] [--force]\n"
+                  << "Unpacks a ZIP or self-extracting-ZIP driver payload "
+                     "without running\nany vendor code, then tells you the "
+                     "exact next command. Formats that\ncannot be unpacked "
+                     "yet (MSI, WiX Burn, NSIS, Inno, InstallShield) get "
+                     "plain-\nlanguage guidance instead -- never a fake "
+                     "success.\n";
+        return 2;
+    }
+    std::string file = argv[2], out_dir;
+    ExtractOptions options;
+    for (int i = 3; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--out" && i + 1 < argc) out_dir = argv[++i];
+        else if (arg == "--force") options.force = true;
+        else {
+            std::cout << "Unknown option: " << arg << "\n";
+            return 2;
+        }
+    }
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        std::cout << file << ": cannot read this file\n";
+        return 1;
+    }
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+    if (out_dir.empty()) {
+        // Clearly named folder next to the installer.
+        fs::path src(file);
+        fs::path parent = src.parent_path();
+        out_dir = (parent / (src.stem().string() + "-extracted")).string();
+    }
+    auto result = extract_installer(bytes, file, out_dir, options);
+    std::cout << file << "\n"
+              << "  kind: " << result.kind << " (" << bytes.size()
+              << " bytes)\n";
+    for (const auto& name : result.extracted_files)
+        std::cout << "  extracted: " << name << "\n";
+    std::cout << "  " << result.explanation << "\n";
+    return result.ok ? 0 : 1;
+}
+
 static int cmd_service_shim(int argc, char** argv) {
     std::string mode = argc > 2 ? argv[2] : "--list";
     if (mode == "--list") {
@@ -525,6 +572,7 @@ int main(int argc, char** argv) {
     if (cmd == "drivers") return cmd_drivers();
     if (cmd == "plan") return cmd_plan();
     if (cmd == "check-installer") return cmd_check_installer(argc, argv);
+    if (cmd == "extract-installer") return cmd_extract_installer(argc, argv);
     if (cmd == "service-shim") return cmd_service_shim(argc, argv);
     if (cmd == "com-ports") return cmd_com_ports();
     if (cmd == "vm") return cmd_vm(argc, argv);
