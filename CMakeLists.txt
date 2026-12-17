@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(longene-ng VERSION 2.5.0 LANGUAGES C CXX)
+project(longene-ng VERSION 2.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,13 @@ add_library(longene_common
   src/common/kernel.cpp
 )
 target_include_directories(longene_common PUBLIC include)
+# zlib gives deflate ZIP entries in the installer extractor. Without
+# it the extractor still handles stored entries and says so plainly.
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+  target_link_libraries(longene_common PUBLIC ZLIB::ZLIB)
+  target_compile_definitions(longene_common PRIVATE LONGENE_HAVE_ZLIB=1)
+endif()
 
 add_executable(longenectl tools/longenectl/main.cpp wine-client/device_client.c)
 target_link_libraries(longenectl PRIVATE longene_common)
@@ -63,7 +70,7 @@ target_link_libraries(longene-host PRIVATE longene_common)
 
 if(LONGENE_BUILD_TESTS)
   enable_testing()
-  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp tests/test_kernel.cpp tests/test_memory.cpp tests/test_inf.cpp tests/test_loader.cpp tests/test_broker.cpp tests/test_urb.cpp tests/test_sandbox_kmdf.cpp tests/test_ipc.cpp tests/test_wine_client.cpp wine-client/device_client.c tests/test_fuzz.cpp tests/test_tiers.cpp tests/test_compat.cpp tests/test_software_dongle.cpp tests/test_installer.cpp tests/test_service_shim.cpp tests/test_daemon.cpp tests/test_supervisor.cpp tests/test_host_ipc.cpp tests/test_dispatch.cpp tests/test_serial.cpp tests/test_packaging.cpp tests/test_vm.cpp)
+  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp tests/test_kernel.cpp tests/test_memory.cpp tests/test_inf.cpp tests/test_loader.cpp tests/test_broker.cpp tests/test_urb.cpp tests/test_sandbox_kmdf.cpp tests/test_ipc.cpp tests/test_wine_client.cpp wine-client/device_client.c tests/test_fuzz.cpp tests/test_tiers.cpp tests/test_compat.cpp tests/test_software_dongle.cpp tests/test_installer.cpp tests/test_extract.cpp tests/test_service_shim.cpp tests/test_daemon.cpp tests/test_supervisor.cpp tests/test_host_ipc.cpp tests/test_dispatch.cpp tests/test_serial.cpp tests/test_packaging.cpp tests/test_vm.cpp)
   target_link_libraries(longene-tests PRIVATE longene_common)
   target_compile_definitions(longene-tests PRIVATE LONGENE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   # Tests use assert() with side effects; keep them live in release builds.
@@ -95,6 +102,6 @@ if(EXISTS "/usr/bin/dpkg-deb")
   list(APPEND CPACK_GENERATOR "DEB")
   set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Longene-ng contributors")
   set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
-  set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6, libstdc++6")
+  set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6, libstdc++6, zlib1g")
 endif()
 include(CPack)
