@@ -34,13 +34,19 @@ enum class NtStatus : int32_t {
     InvalidHandle = static_cast<int32_t>(0xC0000008),
     ObjectNameNotFound = static_cast<int32_t>(0xC0000034),
     ObjectNameCollision = static_cast<int32_t>(0xC0000035),
+    InsufficientResources = static_cast<int32_t>(0xC000009A),
+    AccessViolation = static_cast<int32_t>(0xC0000005),
 };
 
 const char* status_name(NtStatus status);
 // Plain-language version for beginners; never show a raw hex code alone.
 std::string status_explain(NtStatus status);
 
+class Mdl;  // memory.hpp; METHOD_IN/OUT_DIRECT buffers travel as MDLs
+
 struct Irp {
+    Irp();
+    ~Irp();  // out-of-line: Mdl is incomplete here
     IrpMajor major = IrpMajor::DeviceControl;
     uint8_t minor = 0;                 // PnpMinor when major == Pnp
     uint32_t ioctl_code = 0;
@@ -50,6 +56,7 @@ struct Irp {
     NtStatus status = NtStatus::Pending;
     size_t bytes_returned = 0;
     bool cancelled = false;
+    std::shared_ptr<Mdl> mdl;  // direct-method IOCTLs only
 };
 
 // Buffering method is the low two bits of the IOCTL code.
@@ -84,6 +91,15 @@ class IrpEngine {
     // never a hung application.
     NtStatus dispatch(const std::string& device_path, Irp& irp,
                       std::chrono::milliseconds timeout = std::chrono::seconds(5));
+
+    // METHOD_IN/OUT_DIRECT: input reaches the driver as an MDL over a
+    // copy -- never as a raw application pointer.
+    NtStatus device_io_control_direct(const std::string& device_path, uint32_t code,
+                                      const std::vector<uint8_t>& input,
+                                      std::vector<uint8_t>& output,
+                                      size_t output_capacity,
+                                      std::chrono::milliseconds timeout =
+                                          std::chrono::seconds(5));
 
     // Convenience wrapper modelling DeviceIoControl (buffered).
     NtStatus device_io_control(const std::string& device_path, uint32_t code,

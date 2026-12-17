@@ -43,6 +43,13 @@ void test_irp() {
            NtStatus::Success);
     assert(out == payload);
 
+    // Direct-method IOCTL: input travels as an MDL over a copy.
+    assert(engine.device_io_control_direct(synthetic::kDevicePath,
+                                           synthetic::kIoctlEchoDirect,
+                                           payload, out, 64) ==
+           NtStatus::Success);
+    assert(out == payload);
+
     // Unknown IOCTL and too-small buffer get precise statuses.
     assert(engine.device_io_control(synthetic::kDevicePath, 0xdeadbeef, {},
                                     out, 64) ==

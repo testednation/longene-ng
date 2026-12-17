@@ -10,6 +10,8 @@ namespace longene::synthetic {
 inline constexpr const char* kDevicePath = R"(\Device\SyntheticDongle0)";
 inline constexpr uint32_t kIoctlGetSerial = make_ioctl(0x8000, 0x801, 0);
 inline constexpr uint32_t kIoctlEcho = make_ioctl(0x8000, 0x802, 0);
+// METHOD_IN_DIRECT: input arrives as an MDL, not a buffered copy.
+inline constexpr uint32_t kIoctlEchoDirect = make_ioctl(0x8000, 0x803, 1);
 
 class DongleDriver final : public Driver {
   public:

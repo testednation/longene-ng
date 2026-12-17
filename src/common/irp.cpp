@@ -1,7 +1,11 @@
 #include "longene/irp.hpp"
+#include "longene/memory.hpp"
 #include <future>
 
 namespace longene {
+
+Irp::Irp() = default;
+Irp::~Irp() = default;
 
 const char* status_name(NtStatus s) {
     switch (s) {
@@ -17,6 +21,8 @@ const char* status_name(NtStatus s) {
         case NtStatus::InvalidHandle: return "STATUS_INVALID_HANDLE";
         case NtStatus::ObjectNameNotFound: return "STATUS_OBJECT_NAME_NOT_FOUND";
         case NtStatus::ObjectNameCollision: return "STATUS_OBJECT_NAME_COLLISION";
+        case NtStatus::InsufficientResources: return "STATUS_INSUFFICIENT_RESOURCES";
+        case NtStatus::AccessViolation: return "STATUS_ACCESS_VIOLATION";
     }
     return "STATUS_UNKNOWN";
 }
@@ -43,6 +49,10 @@ std::string status_explain(NtStatus s) {
             return "that device could not be found -- is it plugged in?";
         case NtStatus::ObjectNameCollision:
             return "something with that name already exists";
+        case NtStatus::InsufficientResources:
+            return "not enough memory/resources -- close something and retry";
+        case NtStatus::AccessViolation:
+            return "the driver tried to touch memory it should not -- it was stopped safely";
     }
     return "unknown error";
 }
@@ -123,6 +133,22 @@ NtStatus IrpEngine::device_io_control(const std::string& path, uint32_t code,
     irp.major = IrpMajor::DeviceControl;
     irp.ioctl_code = code;
     irp.input = input;  // buffered copy, never the caller's raw pointer
+    irp.output_capacity = output_capacity;
+    NtStatus st = dispatch(path, irp, timeout);
+    output = irp.output;
+    return st;
+}
+
+NtStatus IrpEngine::device_io_control_direct(const std::string& path, uint32_t code,
+                                             const std::vector<uint8_t>& input,
+                                             std::vector<uint8_t>& output,
+                                             size_t output_capacity,
+                                             std::chrono::milliseconds timeout) {
+    Irp irp;
+    irp.major = IrpMajor::DeviceControl;
+    irp.ioctl_code = code;
+    irp.mdl = Mdl::from_copy(input);  // copy, described by an MDL
+    if (!irp.mdl) return NtStatus::InsufficientResources;
     irp.output_capacity = output_capacity;
     NtStatus st = dispatch(path, irp, timeout);
     output = irp.output;

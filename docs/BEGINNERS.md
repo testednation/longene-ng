@@ -75,8 +75,9 @@ ask for help -- it contains no personal data.
 
 Longene-ng is being built now (milestones M1-M2). Today: device
 detection, readiness checks, driver-folder scanning, the demo, and
-(0.2.0) the behind-the-scenes building blocks drivers rely on --
-named devices, waiting safely, and timers. You never see these
+(0.3.0) all the behind-the-scenes building blocks drivers rely on --
+named devices, waiting safely, timers, and safe memory handling.
+That completes milestone M1. You never see these
 directly; they are what lets a real driver feel at home.
 Running real vendor drivers is the next milestone. Nothing here can
 damage your dongle or your files: devices are only ever talked to,

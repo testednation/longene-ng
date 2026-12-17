@@ -1,4 +1,5 @@
 #include "longene/synthetic.hpp"
+#include "longene/memory.hpp"
 
 namespace longene::synthetic {
 
@@ -20,6 +21,12 @@ NtStatus DongleDriver::dispatch(Irp& irp) {
             ++ioctls_seen_;
             if (irp.ioctl_code == kIoctlGetSerial) {
                 irp.output.assign(serial_.begin(), serial_.end());
+                return NtStatus::Success;
+            }
+            if (irp.ioctl_code == kIoctlEchoDirect) {
+                if (!irp.mdl) return NtStatus::InvalidParameter;
+                auto view = irp.mdl->map();
+                irp.output.assign(view.begin(), view.end());
                 return NtStatus::Success;
             }
             if (irp.ioctl_code == kIoctlEcho) {
