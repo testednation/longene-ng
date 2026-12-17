@@ -5,7 +5,9 @@
 #include "longene/kernel.hpp"
 #include "longene/store.hpp"
 #include "longene/tiers.hpp"
+#include "longene/software_dongle.hpp"
 #include "longene/synthetic.hpp"
+#include "../../wine-client/device_client.h"
 #include "longene/usb.hpp"
 #include "longene/version.hpp"
 
@@ -15,6 +17,7 @@
 #include <iostream>
 #include <regex>
 #include <string>
+#include <thread>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -27,6 +30,7 @@ static void usage() {
         << "\nEveryday commands:\n"
         << "  longenectl start    friendly setup check + what to do next\n"
         << "  longenectl demo     see a pretend dongle work, step by step (no hardware needed)\n"
+        << "  longenectl software-dongle  plug in the pretend dongle for real programs to talk to\n"
         << "  longenectl probe    list plugged-in USB devices in plain language\n"
         << "  longenectl doctor   check this computer is ready, with fixes for anything missing\n"
         << "\nAdvanced commands:\n"
@@ -159,11 +163,86 @@ static int cmd_start() {
               << "  * Have a vendor driver folder? Run:  longenectl install <folder>\n"
               << "  * Something looks wrong above? Each [--] line says how to fix it.\n"
               << "  * New to all this? Read docs/BEGINNERS.md -- it assumes nothing.\n\n"
-              << "Honest status: 1.0.0. Probe/plan/install drivers, start hosted\n"
+              << "Honest status: " << kVersion << ". Probe/plan/install drivers, start hosted\n"
               << "drivers sandboxed, run programs with 'longenectl run'.\n";
     return 0;
 }
 
+
+
+static int cmd_software_dongle(int argc, char** argv) {
+    fs::path socket_path = default_broker_socket();
+    bool selftest = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--selftest") selftest = true;
+        else if (arg == "--socket" && i + 1 < argc) socket_path = argv[++i];
+        else {
+            std::cout << "Usage: longenectl software-dongle [--selftest] "
+                         "[--socket <path>]\n";
+            return 2;
+        }
+    }
+    SoftwareDongle dongle;
+    dongle.plug_in();
+    if (!selftest) {
+        std::cout << "Software dongle plugged in (serial " << dongle.serial()
+                  << ").\n"
+                  << "Programs can open \\\\.\\SyntheticDongle via "
+                  << socket_path.string() << "\n"
+                  << "This is Longene's own pretend device for trying the "
+                     "path --\n"
+                  << "it cannot satisfy a real program's licence check "
+                     "(docs/SOFTWARE_DONGLE.md).\n"
+                  << "Press Ctrl-C to unplug it.\n";
+        std::string error = serve_software_dongle(socket_path, dongle);
+        if (!error.empty()) {
+            std::cout << "Could not serve the software dongle: " << error
+                      << "\n";
+            return 1;
+        }
+        return 0;
+    }
+    // Self-test: serve on a private socket, talk to it with the exact
+    // C client a Wine program would use, then shut down.
+    fs::path test_socket =
+        fs::temp_directory_path() / "longene-software-dongle-selftest.sock";
+    std::string serve_error;
+    std::thread server(
+        [&] { serve_error = serve_software_dongle(test_socket, dongle, 3); });
+    for (int i = 0; i < 200 && !fs::exists(test_socket); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    bool ok = fs::exists(test_socket) &&
+              longene_client_connect(test_socket.c_str()) == 0;
+    int handle = ok ? longene_client_open_device(R"(\\.\SyntheticDongle)") : -1;
+    ok = ok && handle > 0;
+    char out[64] = {};
+    unsigned long returned = 0;
+    if (ok)
+        ok = longene_client_ioctl(handle, synthetic::kIoctlGetSerial, nullptr,
+                                  0, out, sizeof(out), &returned) == 0;
+    std::string serial(out, returned);
+    const char check[] = "hello-dongle";
+    if (ok)
+        ok = longene_client_ioctl(handle, synthetic::kIoctlEcho, check,
+                                  sizeof(check) - 1, out, sizeof(out),
+                                  &returned) == 0 &&
+             returned == sizeof(check) - 1 &&
+             std::string(out, returned) == check;
+    server.join();
+    if (!ok || !serve_error.empty()) {
+        std::cout << "Software dongle self-test FAILED"
+                  << (serve_error.empty() ? "" : ": " + serve_error) << "\n";
+        return 1;
+    }
+    std::cout << "Software dongle works end to end, no hardware needed:\n"
+              << "  opened \\\\.\\SyntheticDongle over the broker socket\n"
+              << "  dongle serial: " << serial << "\n"
+              << "  echo check round-tripped intact\n"
+              << "Run 'longenectl software-dongle' to leave it plugged in "
+                 "for programs.\n";
+    return 0;
+}
 
 static int cmd_plan() {
     DriverStore store(default_store_path());
@@ -234,6 +313,7 @@ int main(int argc, char** argv) {
     if (cmd == "--version") { std::cout << "longenectl " << kVersion << "\n"; return 0; }
     if (cmd == "start" || cmd == "setup") return cmd_start();
     if (cmd == "demo") return cmd_demo();
+    if (cmd == "software-dongle") return cmd_software_dongle(argc, argv);
     if (cmd == "probe") return cmd_probe();
     if (cmd == "doctor") return cmd_doctor();
     if (cmd == "drivers") return cmd_drivers();

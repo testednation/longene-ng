@@ -13,6 +13,9 @@ What works today (tested, see the test suite):
 - URB shim + usbfs backend; WinUSB/HID/serial Wine-gap APIs
 - KMDF object model + direct-import Wdf* shims
 - Wine-client IPC protocol + C device client, end-to-end tested
+- Software dongle: synthetic device served over the broker socket,
+  try the whole path with no hardware (`longenectl software-dongle`,
+  docs/SOFTWARE_DONGLE.md)
 - Tier 3/4 readiness checks + micro-VM command planning
 - Compatibility database (seed entries only)
 - Parser fuzzing: INF/PE/IPC survive hostile input
