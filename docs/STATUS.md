@@ -10,7 +10,8 @@ What works today (tested, see the test suite):
 - Sandboxed driver host: seccomp + rlimits + timeout; vendor code
   never runs in the kernel or unsandboxed
 - IRP/PnP engine, object manager, sync/DPC/timers, pool + MDL
-- URB shim + usbfs backend; WinUSB/HID/serial Wine-gap APIs
+- URB shim + usbfs backend (control/bulk/interrupt/isochronous);
+  WinUSB/HID/serial Wine-gap APIs
 - KMDF object model + direct-import Wdf* shims
 - Wine-client IPC protocol + C device client, end-to-end tested
 - Software dongle: synthetic device served over the broker socket,
@@ -53,7 +54,7 @@ What still needs real hardware or deeper work:
 - WDFLDR function-table binding for full KMDF drivers
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 auto-routing + RemoteApp presentation
-- RS-485 modem-line timing on real adapters, isochronous URBs
+- RS-485 modem-line timing / isochronous streaming on real hardware
 
 By design, never: dongle emulation, licence-response synthesis,
 patching out licence checks, whole-machine kernel filters
