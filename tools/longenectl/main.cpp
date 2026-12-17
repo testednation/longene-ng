@@ -4,6 +4,7 @@
 #include "longene/irp.hpp"
 #include "longene/kernel.hpp"
 #include "longene/store.hpp"
+#include "longene/tiers.hpp"
 #include "longene/synthetic.hpp"
 #include "longene/usb.hpp"
 #include "longene/version.hpp"
@@ -137,7 +138,9 @@ static int cmd_doctor() {
          "optional; needed only for tight industrial timing");
     line("longene.ko", exists("/sys/module/longene"),
          "optional kernel shim not loaded (Tiers 0-2/4 still work)");
-    std::cout << "\nReady for: probe/plan/install/drivers, hosted drivers in the\n"
+    std::cout << "\n" << check_tier3_readiness().summary << "\n"
+              << check_tier4_readiness("/dev", on_path("qemu-system-x86_64")).summary << "\n"
+              << "\nReady for: probe/plan/install/drivers, hosted drivers in the\n"
                  "sandbox, WinUSB/HID/serial shims. See docs/WINE_GAPS.md.\n";
     return 0;
 }
