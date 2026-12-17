@@ -1,6 +1,8 @@
 #include "longene/usbfs.hpp"
 
 #include <cerrno>
+#include <chrono>
+#include <vector>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -127,6 +129,50 @@ UrbResult UsbfsBackend::submit(Urb& urb) {
                              static_cast<size_t>(rc),
                              "device sent less data than expected"};
         return UrbResult{NtStatus::Success, static_cast<size_t>(rc), ""};
+    }
+
+    if (urb.function == UrbFunction::IsochronousTransfer) {
+        // usbfs async URB: one iso packet descriptor per packet.
+        size_t packets = urb.packet_count();
+        size_t header = sizeof(usbdevfs_urb) +
+                        packets * sizeof(usbdevfs_iso_packet_desc);
+        std::vector<uint8_t> storage(header, 0);
+        auto* raw = reinterpret_cast<usbdevfs_urb*>(storage.data());
+        raw->type = USBDEVFS_URB_TYPE_ISO;
+        raw->endpoint = urb.endpoint;
+        raw->flags = USBDEVFS_URB_ISO_ASAP;
+        raw->buffer = urb.buffer.data();
+        raw->buffer_length = static_cast<int>(urb.buffer.size());
+        raw->number_of_packets = static_cast<int>(packets);
+        for (size_t i = 0; i < packets; ++i)
+            raw->iso_frame_desc[i].length =
+                static_cast<unsigned int>(urb.packet_size);
+        if (ioctl(fd_, USBDEVFS_SUBMITURB, raw) < 0)
+            return UrbResult{NtStatus::DeviceNotConnected, 0,
+                             plain_errno("isochronous transfer failed")};
+        // Reap with the URB timeout.
+        usbdevfs_urb* done = nullptr;
+        auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(urb.timeout_ms);
+        for (;;) {
+            if (ioctl(fd_, USBDEVFS_REAPURBNDELAY, &done) == 0 && done)
+                break;
+            if (std::chrono::steady_clock::now() > deadline) {
+                ioctl(fd_, USBDEVFS_DISCARDURB, raw);
+                return UrbResult{NtStatus::Timeout, 0,
+                                 "the streaming device did not answer "
+                                 "in time"};
+            }
+            ::usleep(1000);
+        }
+        size_t actual = 0;
+        for (size_t i = 0; i < packets; ++i)
+            if (raw->iso_frame_desc[i].status == 0)
+                actual += raw->iso_frame_desc[i].actual_length;
+        if (raw->status != 0 && actual == 0)
+            return UrbResult{NtStatus::DeviceNotConnected, 0,
+                             "the streaming device reported an error"};
+        return UrbResult{NtStatus::Success, actual, ""};
     }
     if (urb.function == UrbFunction::ResetPipe) {
         unsigned int ep = urb.endpoint;
