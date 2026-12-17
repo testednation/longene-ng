@@ -61,5 +61,30 @@ void test_urb() {
     settings = wine::translate_dcb(dcb, error);
     assert(settings && !settings->warning.empty());
 
+
+    // Isochronous (streaming) transfers.
+    {
+        Urb iso;
+        iso.function = UrbFunction::IsochronousTransfer;
+        iso.endpoint = 0x81;
+        iso.packet_size = 192;
+        iso.buffer.assign(192 * 4, 0);
+        assert(iso.packet_count() == 4);
+        assert(validate_urb(iso).ok());
+        FakeUsbBackend fake;
+        fake.queue({NtStatus::Success,
+                    std::vector<uint8_t>(192 * 4, 0x5a)});
+        auto result = fake.submit(iso);
+        assert(result.ok() && result.actual_length == 192 * 4);
+        assert(iso.buffer[0] == 0x5a);
+        iso.buffer.assign(100, 0);  // not a whole number of packets
+        assert(!validate_urb(iso).ok());
+        iso.buffer.assign(192, 0);
+        iso.packet_size = 0;
+        assert(!validate_urb(iso).ok());
+        iso.packet_size = 192;
+        iso.endpoint = 0x80;  // endpoint 0
+        assert(!validate_urb(iso).ok());
+    }
     std::cout << "urb/wine-gaps: ok\n";
 }
