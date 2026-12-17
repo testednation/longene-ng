@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(longene-ng VERSION 2.2.0 LANGUAGES C CXX)
+project(longene-ng VERSION 2.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -62,11 +62,38 @@ target_link_libraries(longene-host PRIVATE longene_common)
 
 if(LONGENE_BUILD_TESTS)
   enable_testing()
-  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp tests/test_kernel.cpp tests/test_memory.cpp tests/test_inf.cpp tests/test_loader.cpp tests/test_broker.cpp tests/test_urb.cpp tests/test_sandbox_kmdf.cpp tests/test_ipc.cpp tests/test_wine_client.cpp wine-client/device_client.c tests/test_fuzz.cpp tests/test_tiers.cpp tests/test_compat.cpp tests/test_software_dongle.cpp tests/test_installer.cpp tests/test_service_shim.cpp tests/test_daemon.cpp tests/test_supervisor.cpp tests/test_host_ipc.cpp tests/test_dispatch.cpp tests/test_serial.cpp)
+  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp tests/test_kernel.cpp tests/test_memory.cpp tests/test_inf.cpp tests/test_loader.cpp tests/test_broker.cpp tests/test_urb.cpp tests/test_sandbox_kmdf.cpp tests/test_ipc.cpp tests/test_wine_client.cpp wine-client/device_client.c tests/test_fuzz.cpp tests/test_tiers.cpp tests/test_compat.cpp tests/test_software_dongle.cpp tests/test_installer.cpp tests/test_service_shim.cpp tests/test_daemon.cpp tests/test_supervisor.cpp tests/test_host_ipc.cpp tests/test_dispatch.cpp tests/test_serial.cpp tests/test_packaging.cpp)
   target_link_libraries(longene-tests PRIVATE longene_common)
+  target_compile_definitions(longene-tests PRIVATE LONGENE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   # Tests use assert() with side effects; keep them live in release builds.
   target_compile_options(longene-tests PRIVATE -UNDEBUG)
   add_test(NAME longene-tests COMMAND longene-tests)
 endif()
 
 install(TARGETS longenectl longened longene-host RUNTIME DESTINATION bin)
+install(FILES README.md LICENSES.md COPYING.LGPL-2.1 COPYING.GPL-2.0
+        DESTINATION share/doc/longene-ng)
+install(DIRECTORY docs/ DESTINATION share/doc/longene-ng/docs
+        FILES_MATCHING PATTERN "*.md")
+install(FILES packaging/longened.service
+        DESTINATION lib/systemd/user)
+install(FILES packaging/99-longene-ng.rules
+        DESTINATION lib/udev/rules.d)
+
+# Beginner packages: `cmake --build build --target package` makes a
+# .tar.gz everywhere and a .deb where dpkg is available.
+set(CPACK_PACKAGE_NAME "longene-ng")
+set(CPACK_PACKAGE_VENDOR "Longene-ng contributors")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+  "Windows driver compatibility layer for Linux (dongles + industrial hardware)")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://gitlab.com/ibay770/longene-ng")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSES.md")
+set(CPACK_STRIP_FILES TRUE)
+set(CPACK_GENERATOR "TGZ")
+if(EXISTS "/usr/bin/dpkg-deb")
+  list(APPEND CPACK_GENERATOR "DEB")
+  set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Longene-ng contributors")
+  set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
+  set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6, libstdc++6")
+endif()
+include(CPack)
