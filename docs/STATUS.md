@@ -19,6 +19,9 @@ What works today (tested, see the test suite):
 - Tier 3/4 readiness checks + micro-VM command planning
 - Compatibility database (seed entries only)
 - Parser fuzzing: INF/PE/IPC survive hostile input
+- Installer checker: classify vendor dongle installers without
+  running them (`longenectl check-installer`,
+  docs/DONGLE_MANUFACTURERS.md)
 
 What still needs real hardware or deeper work:
 

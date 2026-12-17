@@ -5,6 +5,7 @@
 #include "longene/kernel.hpp"
 #include "longene/store.hpp"
 #include "longene/tiers.hpp"
+#include "longene/installer.hpp"
 #include "longene/software_dongle.hpp"
 #include "longene/synthetic.hpp"
 #include "../../wine-client/device_client.h"
@@ -37,6 +38,7 @@ static void usage() {
         << "  longenectl install <dir>   install a vendor driver folder (INF/.sys/.cat)\n"
         << "  longenectl drivers         list installed drivers\n"
         << "  longenectl plan            what will happen for each plugged-in device\n"
+        << "  longenectl check-installer <file>  will this dongle maker's installer work here?\n"
         << "  longenectl run <exe>       run a Windows program under Wine with device support\n"
         << "  longenectl trace           record a problem report (coming in M2)\n"
         << "  longenectl --version\n";
@@ -244,6 +246,42 @@ static int cmd_software_dongle(int argc, char** argv) {
     return 0;
 }
 
+
+static int cmd_check_installer(int argc, char** argv) {
+    if (argc < 3) {
+        std::cout << "Usage: longenectl check-installer <installer file> "
+                     "[more files...]\n"
+                  << "Checks a dongle maker's Windows installer without "
+                     "running it.\n";
+        return 2;
+    }
+    int rc = 0;
+    for (int i = 2; i < argc; ++i) {
+        std::ifstream in(argv[i], std::ios::binary);
+        if (!in) {
+            std::cout << argv[i] << ": cannot read this file\n";
+            rc = 1;
+            continue;
+        }
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+        auto report = analyze_installer(bytes, argv[i]);
+        std::cout << argv[i] << "\n"
+                  << "  kind:    " << report.kind << " (" << bytes.size()
+                  << " bytes)\n"
+                  << "  verdict: " << verdict_name(report.verdict) << "\n";
+        if (!report.embedded_files.empty()) {
+            std::cout << "  driver files seen:";
+            for (const auto& f : report.embedded_files) std::cout << " " << f;
+            std::cout << "\n";
+        }
+        for (const auto& note : report.notes)
+            std::cout << "  note: " << note << "\n";
+        std::cout << "  " << report.explanation << "\n";
+    }
+    return rc;
+}
+
 static int cmd_plan() {
     DriverStore store(default_store_path());
     auto installed = store.list();
@@ -318,6 +356,7 @@ int main(int argc, char** argv) {
     if (cmd == "doctor") return cmd_doctor();
     if (cmd == "drivers") return cmd_drivers();
     if (cmd == "plan") return cmd_plan();
+    if (cmd == "check-installer") return cmd_check_installer(argc, argv);
     if (cmd == "install") {
         bool force = argc >= 4 && std::string(argv[argc - 1]) == "--force";
         if (argc >= 3) return cmd_install(argv[2], force);

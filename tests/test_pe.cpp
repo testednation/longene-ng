@@ -18,6 +18,7 @@ void test_fuzz();      // from test_fuzz.cpp
 void test_tiers();     // from test_tiers.cpp
 void test_compat();    // from test_compat.cpp
 void test_software_dongle();  // from test_software_dongle.cpp
+void test_installer();  // from test_installer.cpp
 void test_kernel();    // from test_kernel.cpp
 
 static std::vector<uint8_t> make_pe(uint16_t machine, uint16_t magic) {
@@ -76,6 +77,7 @@ int main() {
     test_tiers();
     test_compat();
     test_software_dongle();
+    test_installer();
     test_kernel();
     std::cout << "all tests passed\n";
     return 0;
