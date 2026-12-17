@@ -36,6 +36,7 @@ enum class NtStatus : int32_t {
     ObjectNameCollision = static_cast<int32_t>(0xC0000035),
     InsufficientResources = static_cast<int32_t>(0xC000009A),
     AccessViolation = static_cast<int32_t>(0xC0000005),
+    DeviceNotConnected = static_cast<int32_t>(0xC000009D),
 };
 
 const char* status_name(NtStatus status);

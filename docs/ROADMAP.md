@@ -6,7 +6,8 @@ See `DESIGN.md` §14 for full milestone definitions and exit criteria.
 - **M1 IRP/PnP core** — IRP engine ✓, objects ✓, sync ✓, DPC/timers ✓,
   hot-plug ✓ (synthetic), pool/MDL ✓. **M1 complete.**
 - **M2 First real dongle (Tier 2)** — INF parser ✓, driver store ✓,
-  broker policy + device claiming ✓ (0.6.0), URB shim, PE loader ✓ (0.5.0: maps real .sys,
+  broker policy + device claiming ✓ (0.6.0), URB shim ✓ +
+  usbfs backend + WinUSB/HID/serial Wine-gap APIs (0.7.0), PE loader ✓ (0.5.0: maps real .sys,
   relocations, import shims/stubs, W^X, DriverEntry via MS x64 ABI),
   `longenectl` UX.
 - **M3 Serial + HID + WinUSB** — stable COM naming, RS-485, modem lines.

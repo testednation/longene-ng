@@ -23,6 +23,7 @@ const char* status_name(NtStatus s) {
         case NtStatus::ObjectNameCollision: return "STATUS_OBJECT_NAME_COLLISION";
         case NtStatus::InsufficientResources: return "STATUS_INSUFFICIENT_RESOURCES";
         case NtStatus::AccessViolation: return "STATUS_ACCESS_VIOLATION";
+        case NtStatus::DeviceNotConnected: return "STATUS_DEVICE_NOT_CONNECTED";
     }
     return "STATUS_UNKNOWN";
 }
@@ -41,6 +42,8 @@ std::string status_explain(NtStatus s) {
         case NtStatus::NotSupported: return "this feature is not supported yet";
         case NtStatus::Timeout:
             return "the device did not answer in time -- check the cable/hub and retry";
+        case NtStatus::DeviceNotConnected:
+            return "the device is not connected -- plug it in and retry";
         case NtStatus::BufferTooSmall:
             return "the reply did not fit; the program needs a bigger buffer";
         case NtStatus::InvalidHandle:
