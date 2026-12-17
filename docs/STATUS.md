@@ -32,11 +32,15 @@ What works today (tested, see the test suite):
 - Host supervision: daemon starts one sandboxed driver host per
   claimed device (`longene-host serve`), restarts crashes with
   backoff, stops it on unplug, plain-language give-up
+- Host IPC: daemon forwards Wine-client Open/Ioctl to the
+  supervised host over a per-device Unix socket; host answers
+  Ping/Open and plain-language NotSupported for IOCTLs until
+  driver dispatch routing lands
 
 What still needs real hardware or deeper work:
 
 - A real vendor dongle/driver end-to-end (only synthetic so far);
-  hosted driver answering IPC requests for its device is next
+  driver dispatch routing (IOCTL -> vendor dispatch routine)
 - WDFLDR function-table binding for full KMDF drivers
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 micro-VM provisioning (command builder exists)
