@@ -6,7 +6,9 @@ See `DESIGN.md` §14 for full milestone definitions and exit criteria.
 - **M1 IRP/PnP core** — IRP engine ✓, objects ✓, sync ✓, DPC/timers ✓,
   hot-plug ✓ (synthetic), pool/MDL ✓. **M1 complete.**
 - **M2 First real dongle (Tier 2)** — INF parser ✓, driver store ✓,
-  broker policy, URB shim, PE loader, `longenectl` UX.
+  broker policy, URB shim, PE loader ✓ (0.5.0: maps real .sys,
+  relocations, import shims/stubs, W^X, DriverEntry via MS x64 ABI),
+  `longenectl` UX.
 - **M3 Serial + HID + WinUSB** — stable COM naming, RS-485, modem lines.
 - **M4 KMDF shim** — device/queue/request/USB-target subset from lab drivers.
 - **M5 Tier 3** — PCI/VFIO, MSI eventfd, IOMMU DMA, `longene.ko` + DKMS/MOK.

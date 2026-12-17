@@ -3,7 +3,7 @@
 A modern C/C++ Windows driver compatibility layer for Linux, focused on
 legitimately owned licence dongles and industrial hardware.
 
-**Status: M2 in progress (0.4.0).** The IRP/PnP engine, kernel core
+**Status: M2 in progress (0.5.0).** The IRP/PnP engine, kernel core
 (object manager, events/mutexes/semaphores, DPC queue, timers, IRQL,
 pool allocator with leak detection, MDLs) and a synthetic dongle
 work today, plus the INF parser and hash-pinned driver store

@@ -79,7 +79,10 @@ detection, readiness checks, driver-folder scanning, the demo, and
 named devices, waiting safely, timers, and safe memory handling.
 That completed milestone M1. Now (0.4.0) you can also install
 a vendor driver folder with `longenectl install <folder>` and
-see it matched to your device in `longenectl probe`. You never see these
+see it matched to your device in `longenectl probe`. And
+`longene-host load <driver.sys>` now loads a real driver file
+into memory and tells you, in plain words, which Windows
+functions it needs and which ones we already provide. You never see these
 directly; they are what lets a real driver feel at home.
 Running real vendor drivers is the next milestone. Nothing here can
 damage your dongle or your files: devices are only ever talked to,

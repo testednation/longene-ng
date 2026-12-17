@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(longene-ng VERSION 0.4.0 LANGUAGES C CXX)
+project(longene-ng VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,6 +29,7 @@ add_library(longene_common
   src/common/sha256.cpp
   src/common/inf.cpp
   src/common/store.cpp
+  src/common/loader.cpp
   src/common/kernel.cpp
 )
 target_include_directories(longene_common PUBLIC include)
@@ -44,7 +45,7 @@ target_link_libraries(longene-host PRIVATE longene_common)
 
 if(LONGENE_BUILD_TESTS)
   enable_testing()
-  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp tests/test_kernel.cpp tests/test_memory.cpp tests/test_inf.cpp)
+  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp tests/test_kernel.cpp tests/test_memory.cpp tests/test_inf.cpp tests/test_loader.cpp)
   target_link_libraries(longene-tests PRIVATE longene_common)
   # Tests use assert() with side effects; keep them live in release builds.
   target_compile_options(longene-tests PRIVATE -UNDEBUG)
