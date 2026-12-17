@@ -25,6 +25,7 @@ void test_supervisor();  // from test_supervisor.cpp
 void test_host_ipc();  // from test_host_ipc.cpp
 void test_dispatch();  // from test_dispatch.cpp
 void test_serial();  // from test_serial.cpp
+void test_packaging();  // from test_packaging.cpp
 void test_kernel();    // from test_kernel.cpp
 
 static std::vector<uint8_t> make_pe(uint16_t machine, uint16_t magic) {
@@ -90,6 +91,7 @@ int main() {
     test_host_ipc();
     test_dispatch();
     test_serial();
+    test_packaging();
     test_kernel();
     std::cout << "all tests passed\n";
     return 0;
