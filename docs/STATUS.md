@@ -1,0 +1,31 @@
+# Longene-ng status
+
+What works today (tested, see the test suite):
+
+- Beginner path: `longenectl start` → `install` → `plan` → `run`
+- Device probe + tier classification, plain-language plans
+- INF parsing (UTF-16/UTF-8/ANSI) + SHA-256 hash-pinned driver store
+- PE loader for real `.sys` files: relocations, import shims/stubs,
+  W^X, TLS callbacks, DriverEntry via the Microsoft x64 ABI
+- Sandboxed driver host: seccomp + rlimits + timeout; vendor code
+  never runs in the kernel or unsandboxed
+- IRP/PnP engine, object manager, sync/DPC/timers, pool + MDL
+- URB shim + usbfs backend; WinUSB/HID/serial Wine-gap APIs
+- KMDF object model + direct-import Wdf* shims
+- Wine-client IPC protocol + C device client, end-to-end tested
+- Tier 3/4 readiness checks + micro-VM command planning
+- Compatibility database (seed entries only)
+- Parser fuzzing: INF/PE/IPC survive hostile input
+
+What still needs real hardware or deeper work:
+
+- A real vendor dongle/driver end-to-end (only synthetic so far)
+- WDFLDR function-table binding for full KMDF drivers
+- Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
+- Tier 4 micro-VM provisioning (command builder exists)
+- Stable COM naming, RS-485 modem lines, isochronous URBs
+- Packaging (distro packages), final licensing
+
+By design, never: dongle emulation, licence-response synthesis,
+patching out licence checks, whole-machine kernel filters
+(anti-cheat/security/DRM). The physical device must be present.
