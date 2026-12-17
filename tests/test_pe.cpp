@@ -9,6 +9,7 @@ void test_irp();       // from test_irp.cpp
 void test_memory();    // from test_memory.cpp
 void test_inf();       // from test_inf.cpp
 void test_loader();    // from test_loader.cpp
+void test_broker();    // from test_broker.cpp
 void test_kernel();    // from test_kernel.cpp
 
 static std::vector<uint8_t> make_pe(uint16_t machine, uint16_t magic) {
@@ -58,6 +59,7 @@ int main() {
     test_memory();
     test_inf();
     test_loader();
+    test_broker();
     test_kernel();
     std::cout << "all tests passed\n";
     return 0;

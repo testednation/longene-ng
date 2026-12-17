@@ -1,4 +1,5 @@
 // longenectl -- user CLI. M0: probe / doctor / install-scan / run --dry-run.
+#include "longene/broker.hpp"
 #include "longene/classify.hpp"
 #include "longene/irp.hpp"
 #include "longene/kernel.hpp"
@@ -30,6 +31,7 @@ static void usage() {
         << "\nAdvanced commands:\n"
         << "  longenectl install <dir>   install a vendor driver folder (INF/.sys/.cat)\n"
         << "  longenectl drivers         list installed drivers\n"
+        << "  longenectl plan            what will happen for each plugged-in device\n"
         << "  longenectl run <exe>       run a Windows program (coming in M2)\n"
         << "  longenectl trace           record a problem report (coming in M2)\n"
         << "  longenectl --version\n";
@@ -159,6 +161,28 @@ static int cmd_start() {
     return 0;
 }
 
+
+static int cmd_plan() {
+    DriverStore store(default_store_path());
+    auto installed = store.list();
+    Policy policy = Policy::load(Policy::default_path());
+    auto devices = enumerate_usb_sysfs();
+    if (devices.empty()) {
+        std::cout << "No USB devices found. Plug your device in and try again.\n";
+        return 0;
+    }
+    std::cout << "Plan for each plugged-in device:\n";
+    for (const auto& d : devices) {
+        char id[16];
+        std::snprintf(id, sizeof(id), "%04x:%04x", d.vendor_id, d.product_id);
+        std::string name = d.product.empty() ? "(unnamed device)" : d.product;
+        DevicePlan plan = plan_for_device(d, installed, policy, &store);
+        std::cout << "  " << id << "  " << name << "\n"
+                  << "      " << plan.explanation << "\n";
+    }
+    return 0;
+}
+
 static int cmd_install(const std::string& dir, bool force) {
     DriverStore store(default_store_path());
     auto result = store.install(dir, force);
@@ -210,6 +234,7 @@ int main(int argc, char** argv) {
     if (cmd == "probe") return cmd_probe();
     if (cmd == "doctor") return cmd_doctor();
     if (cmd == "drivers") return cmd_drivers();
+    if (cmd == "plan") return cmd_plan();
     if (cmd == "install") {
         bool force = argc >= 4 && std::string(argv[argc - 1]) == "--force";
         if (argc >= 3) return cmd_install(argv[2], force);
