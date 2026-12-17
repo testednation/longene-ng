@@ -1,0 +1,189 @@
+// Installer payload extraction tests (2.6.0): synthetic ZIPs built
+// byte by byte -- stored, deflate (raw stored DEFLATE block, so the
+// test needs no compressor), embedded-in-PE, traversal, overwrite
+// refusal, unsupported-format guidance.
+#include "longene/installer.hpp"
+#include <cassert>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+using namespace longene;
+namespace fs = std::filesystem;
+
+namespace {
+
+uint32_t crc32(const std::string& s) {
+    uint32_t crc = 0xffffffffu;
+    for (unsigned char c : s) {
+        crc ^= c;
+        for (int k = 0; k < 8; ++k)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+void put16(std::vector<uint8_t>& b, uint16_t v) {
+    b.push_back(v & 0xff); b.push_back(v >> 8);
+}
+void put32(std::vector<uint8_t>& b, uint32_t v) {
+    put16(b, v & 0xffff); put16(b, v >> 16);
+}
+
+struct Entry {
+    std::string name;
+    std::string data;
+    bool deflate = false;
+};
+
+// A valid raw-DEFLATE stream holding one stored block.
+std::string deflate_stored(const std::string& s) {
+    std::string out;
+    out += '\x01';  // final block, stored
+    uint16_t len = static_cast<uint16_t>(s.size());
+    out += static_cast<char>(len & 0xff);
+    out += static_cast<char>(len >> 8);
+    uint16_t nlen = static_cast<uint16_t>(~len);
+    out += static_cast<char>(nlen & 0xff);
+    out += static_cast<char>(nlen >> 8);
+    out += s;
+    return out;
+}
+
+std::vector<uint8_t> make_zip(const std::vector<Entry>& entries,
+                              const std::string& prefix = "") {
+    std::vector<uint8_t> b(prefix.begin(), prefix.end());
+    struct Done { Entry e; std::string comp; uint32_t offset; };
+    std::vector<Done> done;
+    for (const auto& e : entries) {
+        std::string comp = e.deflate ? deflate_stored(e.data) : e.data;
+        uint32_t offset = static_cast<uint32_t>(b.size() - prefix.size());
+        put32(b, 0x04034b50);
+        put16(b, 20); put16(b, 0);
+        put16(b, e.deflate ? 8 : 0);
+        put16(b, 0); put16(b, 0);  // time/date
+        put32(b, crc32(e.data));
+        put32(b, static_cast<uint32_t>(comp.size()));
+        put32(b, static_cast<uint32_t>(e.data.size()));
+        put16(b, static_cast<uint16_t>(e.name.size()));
+        put16(b, 0);
+        b.insert(b.end(), e.name.begin(), e.name.end());
+        b.insert(b.end(), comp.begin(), comp.end());
+        done.push_back({e, comp, offset});
+    }
+    uint32_t cd_offset = static_cast<uint32_t>(b.size() - prefix.size());
+    for (const auto& d : done) {
+        put32(b, 0x02014b50);
+        put16(b, 20); put16(b, 20); put16(b, 0);
+        put16(b, d.e.deflate ? 8 : 0);
+        put16(b, 0); put16(b, 0);
+        put32(b, crc32(d.e.data));
+        put32(b, static_cast<uint32_t>(d.comp.size()));
+        put32(b, static_cast<uint32_t>(d.e.data.size()));
+        put16(b, static_cast<uint16_t>(d.e.name.size()));
+        put16(b, 0); put16(b, 0); put16(b, 0); put16(b, 0);
+        put32(b, 0);  // external attrs
+        put32(b, d.offset);
+        b.insert(b.end(), d.e.name.begin(), d.e.name.end());
+    }
+    uint32_t cd_size = static_cast<uint32_t>(b.size() - prefix.size()) - cd_offset;
+    put32(b, 0x06054b50);
+    put16(b, 0); put16(b, 0);
+    put16(b, static_cast<uint16_t>(done.size()));
+    put16(b, static_cast<uint16_t>(done.size()));
+    put32(b, cd_size);
+    put32(b, cd_offset);
+    put16(b, 0);
+    return b;
+}
+
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+}  // namespace
+
+void test_extract() {
+    fs::path base = fs::temp_directory_path() / "longene-test-extract";
+    fs::remove_all(base);
+    fs::create_directories(base);
+
+    // Stored + deflate INF package in a plain ZIP.
+    auto zip = make_zip({
+        {"drivers/dongle.inf", "[Version]\nClass=USB\n", false},
+        {"drivers/dongle.sys", std::string(300, 'S'), true},
+        {"drivers/dongle.cat", "catalog", false},
+        {"readme.txt", "hello", false},
+    });
+    auto r = extract_installer(zip, "drivers.zip", (base / "out1").string());
+    assert(r.ok && r.supported);
+    assert(r.extracted_files.size() == 4);
+    assert(slurp(base / "out1/drivers/dongle.sys") == std::string(300, 'S'));
+    assert(r.driver_package_dirs.size() == 1);
+    assert(r.next_command ==
+           "longenectl install " + (base / "out1/drivers").string());
+
+    // Overwrite refusal, then --force.
+    auto again = extract_installer(zip, "drivers.zip", (base / "out1").string());
+    assert(!again.ok);
+    assert(again.explanation.find("overwrite") != std::string::npos);
+    ExtractOptions force; force.force = true;
+    assert(extract_installer(zip, "drivers.zip", (base / "out1").string(), force).ok);
+
+    // ZIP payload embedded in a PE stub (self-extracting style).
+    std::string stub = "MZ" + std::string(200, '\0') + "setup stub";
+    auto sfx = make_zip({{"usbkey.inf", "[Version]\n", false},
+                         {"usbkey64.sys", "driver", true}}, stub);
+    auto r2 = extract_installer(sfx, "Install.exe", (base / "out2").string());
+    assert(r2.ok);
+    assert(r2.kind.find("self-extracting") != std::string::npos);
+    assert(slurp(base / "out2/usbkey64.sys") == "driver");
+    assert(r2.next_command ==
+           "longenectl install " + (base / "out2").string());
+
+    // Traversal and absolute paths: whole archive refused, no writes.
+    auto evil = make_zip({{"good.inf", "x", false},
+                          {"../evil.inf", "x", false}});
+    auto r3 = extract_installer(evil, "evil.zip", (base / "out3").string());
+    assert(!r3.ok);
+    assert(!fs::exists(base / "evil.inf"));
+    assert(!fs::exists(base / "out3/good.inf"));
+    auto abs = make_zip({{"/etc/evil.inf", "x", false}});
+    assert(!extract_installer(abs, "abs.zip", (base / "out4").string()).ok);
+    auto win = make_zip({{"..\\evil.inf", "x", false}});
+    assert(!extract_installer(win, "win.zip", (base / "out5").string()).ok);
+
+    // Caps: entry-count limit refuses before writing.
+    ExtractOptions tiny; tiny.max_entries = 1;
+    auto r4 = extract_installer(zip, "drivers.zip", (base / "out6").string(), tiny);
+    assert(!r4.ok && !fs::exists(base / "out6"));
+
+    // Unsupported formats: honest guidance, nothing extracted/run.
+    std::vector<uint8_t> msi = {0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1};
+    auto r5 = extract_installer(msi, "GrdDriversEN.msi", (base / "out7").string());
+    assert(!r5.ok && !r5.supported && r5.kind == "MSI package");
+    assert(r5.explanation.find("msiexec /a") != std::string::npos);
+    assert(!fs::exists(base / "out7"));
+
+    std::string burn = "MZ....WixBurn....WiX Toolset....";
+    auto r6 = extract_installer({burn.begin(), burn.end()}, "GrdDrivers.exe",
+                                (base / "out8").string());
+    assert(!r6.ok && !r6.supported && r6.kind == "WiX Burn installer");
+    assert(r6.explanation.find("cannot unpack") != std::string::npos);
+
+    std::string nsis = "MZ....Nullsoft Install System....";
+    auto r7 = extract_installer({nsis.begin(), nsis.end()}, "setup.exe",
+                                (base / "out9").string());
+    assert(!r7.ok && r7.kind == "NSIS installer");
+
+    // Nested installer inside a ZIP: point at the next extraction.
+    auto outer = make_zip({{"Install.exe", "MZ payload", false}});
+    auto r8 = extract_installer(outer, "install.zip", (base / "out10").string());
+    assert(r8.ok && r8.driver_package_dirs.empty());
+    assert(r8.next_command.find("extract-installer") != std::string::npos);
+    assert(r8.next_command.find("Install.exe") != std::string::npos);
+
+    fs::remove_all(base);
+    std::cout << "extract: ok\n";
+}
