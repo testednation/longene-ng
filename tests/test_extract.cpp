@@ -4,6 +4,7 @@
 // refusal, unsupported-format guidance.
 #include "longene/installer.hpp"
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -236,6 +237,35 @@ void test_extract() {
         assert(rc.next_command.find("longenectl install") !=
                std::string::npos);
         assert(slurp(base / "outcab" / "dongle.inf") == inf);
+    }
+    // Real MSI (3.1.0): LONGENE_TEST_MSI points at a vendor MSI whose
+    // cabinet holds hashed fil<hash> names; the File/Component/
+    // Directory tables must restore real names and folders, so the
+    // INF package folder is directly installable. Verified with the
+    // Guardant x64 MSI (grdkey.inf/.sys/.cat under Guardant/Drivers).
+    if (const char* msi_path = std::getenv("LONGENE_TEST_MSI")) {
+        std::ifstream in(msi_path, std::ios::binary);
+        std::vector<uint8_t> msi((std::istreambuf_iterator<char>(in)),
+                                 std::istreambuf_iterator<char>());
+        assert(!msi.empty());
+        auto rm = extract_installer(msi, "vendor.msi",
+                                    (base / "outmsi").string());
+        assert(rm.ok);
+        assert(rm.kind.find("names restored") != std::string::npos);
+        bool saw_inf = false;
+        for (const auto& name : rm.extracted_files) {
+            assert(name.find("fil") != 0);  // no hashed names left
+            if (name.size() > 4 &&
+                name.substr(name.size() - 4) == ".inf")
+                saw_inf = true;
+        }
+        assert(saw_inf);
+        assert(!rm.driver_package_dirs.empty());
+        assert(rm.next_command.find("longenectl install") !=
+               std::string::npos);
+        std::cout << "extract: real MSI names restored ("
+                  << rm.extracted_files.size() << " files, driver folder "
+                  << rm.driver_package_dirs[0] << ")\n";
     }
     fs::remove_all(base);
     std::cout << "extract: ok\n";
