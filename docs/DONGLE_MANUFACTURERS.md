@@ -34,10 +34,18 @@ Downloaded from the makers' official sites and classified with
   packages for x86/x64/ARM64 (`usbkey.sys`, `usbkey64.sys`,
   co-installer, VID_07F2&PID_0001) plus optional `klserver`
   network service. Standalone mode = INF/hosted path; network
-  mode = service runtime.
+  mode = service runtime. The outer ZIP extracts with
+  `longenectl extract-installer` (verified 2.6.0, byte-identical
+  `Install.exe`); the .NET installer's embedded payload is not an
+  embedded ZIP, so that step still needs the maker's INF folder or
+  a disposable Windows/Wine extraction.
 - **MARX `CBUSetup_13Oct2025.zip` → `CBUSetup.exe`** (3,940,600 B,
   sha256 `95050dea…6`): *INF driver package* — `cbusb*.inf/.sys/.cat`
-  for x86/x64/ARM64 visible. Extract → `longenectl install`.
+  for x86/x64/ARM64 visible. The outer ZIP extracts with
+  `longenectl extract-installer`; the inner `CBUSetup.exe` payload
+  is not an embedded ZIP, so that step still needs the maker's INF
+  folder or a disposable Windows/Wine extraction before
+  `longenectl install`.
 - **WIBU CodeMeter Runtime 9.10b** (184 MB): public download, no
   account; not fetched (size), classified service runtime from
   WIBU's distribution shape.
@@ -52,11 +60,27 @@ Downloaded from the makers' official sites and classified with
 ```sh
 longenectl check-installer HASPUserSetup.exe
 longenectl check-installer drivers.zip
+longenectl extract-installer drivers.zip            # unpack, never runs it
+longenectl extract-installer setup.exe --out drivers-out
 ```
 
-It reports the installer kind (NSIS/Inno/MSI/ZIP/…), any embedded
-`.inf`/`.sys`/`.cat`/`.msi` files it can see, service components,
-and a plain-language verdict. It does not run the installer.
+`check-installer` reports the installer kind (NSIS/Inno/MSI/ZIP/…),
+any embedded `.inf`/`.sys`/`.cat`/`.msi` files it can see, service
+components, and a plain-language verdict. It does not run the
+installer.
+
+`extract-installer` (2.6.0) unpacks the payload without executing
+vendor code when the payload is a ZIP archive (stored or deflate
+entries) or a ZIP embedded in a Windows program (self-extracting
+style). It refuses absolute paths, `..` traversal, symlinks,
+duplicates and oversized archives, and never overwrites existing
+files unless the output folder is empty or `--force` is given. It
+then names the INF driver package folders it found and the exact
+next command (`longenectl install <folder>`). MSI, WiX Burn, NSIS,
+Inno Setup and InstallShield payloads cannot be unpacked yet:
+the command detects them and explains what to do instead (ask the
+maker for the INF folder, or unpack in a disposable Windows/Wine
+setup) rather than pretending to succeed.
 
 ## Honest limits
 
