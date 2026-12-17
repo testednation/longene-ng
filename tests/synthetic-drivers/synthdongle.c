@@ -12,10 +12,26 @@ __declspec(dllimport) int DbgPrint(const char* format, ...);
 
 static void* g_buffer;
 
-static int32_t dispatch(void* device, void* irp) {
+#define IOCTL_GET_SERIAL ((0x8000u << 16) | (0x801u << 2))
+#define IOCTL_ECHO ((0x8000u << 16) | (0x802u << 2))
+
+static int32_t dispatch(void* device, void* irp_ptr) {
     (void)device;
-    (void)irp;
-    return 0; /* STATUS_SUCCESS */
+    LONGENE_IRP* irp = (LONGENE_IRP*)irp_ptr;
+    if (irp->ioctl_code == IOCTL_GET_SERIAL) {
+        static const char serial[] = "SYNTH-0001";
+        uint32_t n = sizeof(serial) - 1;
+        if (irp->output_length < n)
+            return (int32_t)0xC0000023; /* STATUS_BUFFER_TOO_SMALL */
+        for (uint32_t i = 0; i < n; ++i) irp->buffer[i] = (uint8_t)serial[i];
+        irp->information = n;
+        return 0;
+    }
+    if (irp->ioctl_code == IOCTL_ECHO) {
+        irp->information = irp->input_length;
+        return 0; /* buffer already holds the input */
+    }
+    return (int32_t)0xC0000010; /* STATUS_INVALID_DEVICE_REQUEST */
 }
 
 int32_t DriverEntry(LONGENE_DRIVER_OBJECT* driver, const uint16_t* registry) {
