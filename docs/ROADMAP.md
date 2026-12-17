@@ -11,7 +11,8 @@ See `DESIGN.md` §14 for full milestone definitions and exit criteria.
   relocations, import shims/stubs, W^X, DriverEntry via MS x64 ABI),
   `longenectl` UX.
 - **M3 Serial + HID + WinUSB** — stable COM naming, RS-485, modem lines.
-- **M4 KMDF shim** — device/queue/request/USB-target subset from lab drivers.
+- **M4 KMDF shim** — object model ✓ (0.8.0); WDFLDR binding next. Sandboxed
+  host process ✓ (0.8.0: seccomp+rlimits+timeout). — device/queue/request/USB-target subset from lab drivers.
 - **M5 Tier 3** — PCI/VFIO, MSI eventfd, IOMMU DMA, `longene.ko` + DKMS/MOK.
 - **M6 Tier 4 micro-VM** — provisioning, passthrough, RemoteApp, auto-routing.
 - **M7 Hardening** — fault injection, fuzz coverage, compatibility DB, packaging.

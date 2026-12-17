@@ -11,6 +11,7 @@ void test_inf();       // from test_inf.cpp
 void test_loader();    // from test_loader.cpp
 void test_broker();    // from test_broker.cpp
 void test_urb();       // from test_urb.cpp
+void test_sandbox_kmdf();  // from test_sandbox_kmdf.cpp
 void test_kernel();    // from test_kernel.cpp
 
 static std::vector<uint8_t> make_pe(uint16_t machine, uint16_t magic) {
@@ -62,6 +63,7 @@ int main() {
     test_loader();
     test_broker();
     test_urb();
+    test_sandbox_kmdf();
     test_kernel();
     std::cout << "all tests passed\n";
     return 0;

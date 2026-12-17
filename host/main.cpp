@@ -2,6 +2,7 @@
 // .sys, resolve its imports against shims, optionally call DriverEntry.
 #include "longene/loader.hpp"
 #include "longene/pe.hpp"
+#include "longene/sandbox.hpp"
 #include "longene/version.hpp"
 #include "../headers/longene/driver_abi.h"
 #include <fstream>
@@ -60,25 +61,15 @@ static int cmd_load(const char* path, bool call_entry) {
         std::cout << "Add --call-entry to actually start the driver (DriverEntry).\n";
         return 0;
     }
-    std::cout << "Starting the driver now. Note: until the sandbox lands, this\n"
-              << "runs the vendor code in this process -- only do this with\n"
-              << "drivers you trust.\n";
-    LONGENE_DRIVER_OBJECT object{};
-    auto status = driver->call_driver_entry(&object, u"\\Registry\\Machine\\Longene");
-    if (!status) {
-        std::cout << "This driver cannot start here (needs an x64 driver on an\n"
-                  << "x86_64 machine).\n";
-        return 1;
-    }
-    std::cout << "DriverEntry returned status 0x" << std::hex
-              << static_cast<uint32_t>(*status) << std::dec
-              << (*status == 0 ? " (success)" : "") << "\n";
-    if (object.magic_out == LONGENE_DRIVER_MAGIC)
-        std::cout << "Synthetic driver check: magic OK, dispatch table set: "
-                  << (object.MajorFunction[LONGENE_IRP_MJ_DEVICE_CONTROL]
-                          ? "yes" : "no")
-                  << "\n";
-    return *status == 0 ? 0 : 1;
+    std::cout << "Starting the driver inside its sandbox (separate process,\n"
+              << "restricted permissions, time limit)...\n";
+    auto sandboxed = longene::run_driver_sandboxed(path);
+    std::cout << "Sandbox result: " << sandboxed.message << "\n";
+    if (sandboxed.entry_called)
+        std::cout << "DriverEntry returned status 0x" << std::hex
+                  << static_cast<uint32_t>(sandboxed.entry_status) << std::dec
+                  << (sandboxed.entry_status == 0 ? " (success)" : "") << "\n";
+    return sandboxed.entry_called && sandboxed.entry_status == 0 ? 0 : 1;
 }
 
 int main(int argc, char** argv) {
