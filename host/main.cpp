@@ -2,6 +2,7 @@
 // .sys, resolve its imports against shims, optionally call DriverEntry.
 #include "longene/loader.hpp"
 #include "longene/pe.hpp"
+#include "longene/dispatch.hpp"
 #include "longene/host_ipc.hpp"
 #include "longene/sandbox.hpp"
 #include "longene/version.hpp"
@@ -85,23 +86,31 @@ static int cmd_serve(const char* path, const char* socket_path) {
                      "(Ctrl-C / SIGTERM to stop).\n" << std::flush;
         for (;;) ::pause();
     }
+    auto bytes = read_file(path);
+    std::string session_error;
+    auto session = longene::DriverSession::start(bytes, session_error);
+    if (!session) {
+        std::cerr << "Could not start the driver session: "
+                  << session_error << "\n";
+        return 1;
+    }
     std::cout << "Driver host ready; answering IPC on " << socket_path
+              << (session->has_dispatch()
+                      ? " (dispatch routine registered)"
+                      : " (no dispatch routine)")
               << "\n" << std::flush;
     std::string error = longene::serve_ipc_socket(
-        socket_path, [](const longene::ipc::Message& message) {
+        socket_path, [&](const longene::ipc::Message& message) {
             longene::ipc::Response response;
             response.request_id = message.request_id;
-            if (message.type == longene::ipc::MessageType::Ping ||
-                message.type == longene::ipc::MessageType::OpenDevice ||
-                message.type == longene::ipc::MessageType::CloseDevice) {
-                response.status = longene::NtStatus::Success;
+            if (message.type == longene::ipc::MessageType::Ioctl) {
+                auto result = session->ioctl(message.ioctl_code,
+                                             message.payload);
+                response.status = result.status;
+                response.payload = result.output;
+                response.message = result.message;
             } else {
-                // Honest: driver is loaded and started, but routing
-                // IOCTLs into its dispatch routine is the next step.
-                response.status = longene::NtStatus::NotSupported;
-                response.message =
-                    "the vendor driver is loaded and started, but "
-                    "Longene-ng cannot route requests into it yet";
+                response.status = longene::NtStatus::Success;
             }
             return response;
         });
