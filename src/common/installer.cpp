@@ -175,6 +175,7 @@ InstallerReport analyze_installer(const std::vector<uint8_t>& bytes,
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #ifdef LONGENE_HAVE_ZLIB
 #include <zlib.h>
@@ -609,6 +610,15 @@ bool write_cab_files(std::vector<CabFile> files,
             return true;
         }
     }
+    {
+        std::set<std::string> seen;
+        for (const auto& f : files)
+            if (!seen.insert(lower(f.name)).second) {
+                result.explanation = "Refused: the payload contains '" +
+                    f.name + "' twice. Nothing was written.";
+                return true;
+            }
+    }
     std::error_code ec;
     fs::path out(out_dir);
     if (fs::is_directory(out, ec) && !fs::is_empty(out, ec) &&
@@ -733,8 +743,236 @@ bool extract_cabs(const std::vector<uint8_t>& bytes,
 
 // ---- MSI OLE/CFB extraction -------------------------------------
 // An MSI is an OLE compound file; driver files live in embedded
-// cabinet streams. Parse CFB (FAT + miniFAT + directory), pull
-// every stream, unpack cabinet streams with parse_cab above.
+// cabinet streams under hashed names (fil<hash>). The MSI database
+// tables in the same file map those keys back to real file names
+// and target folders: _StringPool/_StringData hold every string,
+// _Columns describes each table, and File/Component/Directory say
+// where each file belongs. Parse CFB (FAT + miniFAT + directory
+// tree, root storage only -- language substorages such as "1049"
+// are transforms, not the database), unpack cabinet streams with
+// parse_cab above, then restore real names/paths when the tables
+// parse cleanly. Anything unmapped keeps its cabinet name; a
+// table that does not parse never blocks extraction.
+
+// MSI stream-name encoding: pairs of characters from a 64-symbol
+// alphabet pack into one UTF-16 unit (0x3800 + second*64 + first),
+// a lone character is 0x4800 + index, and table streams carry a
+// leading 0x4840 marker. "cab1.cab" and "_StringPool" both decode
+// this way (verified against the real Guardant MSI).
+std::string decode_msi_stream_name(const std::vector<uint16_t>& raw,
+                                   bool& is_table) {
+    static const char kAlphabet[] =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "abcdefghijklmnopqrstuvwxyz._";
+    is_table = false;
+    std::string out;
+    for (uint16_t c : raw) {
+        if (c >= 0x3800 && c < 0x4800) {
+            uint16_t v = c - 0x3800;
+            out += kAlphabet[v & 63];
+            out += kAlphabet[v >> 6];
+        } else if (c >= 0x4800 && c < 0x4840) {
+            out += kAlphabet[c - 0x4800];
+        } else if (c == 0x4840) {
+            is_table = true;
+        } else if (c < 128) {
+            out += static_cast<char>(c);
+        } else {
+            out += '?';
+        }
+    }
+    return out;
+}
+
+// "short|long" (optionally ":source" after) -> the long name.
+std::string msi_long_name(const std::string& s) {
+    std::string v = s.substr(0, s.find(':'));
+    size_t bar = v.find('|');
+    return bar == std::string::npos ? v : v.substr(bar + 1);
+}
+
+struct MsiColumn {
+    int number = 0;
+    std::string name;
+    uint16_t type = 0;
+};
+
+// Parse the MSI tables we need and build cabinet-key -> relative
+// target path ("Guardant/Drivers/grdkey.inf"). Empty map when the
+// tables are missing or do not parse; extraction still proceeds.
+std::map<std::string, std::string> msi_file_map(
+    const std::map<std::string, std::vector<uint8_t>>& tables) {
+    std::map<std::string, std::string> mapping;
+    auto get = [&](const char* name) -> const std::vector<uint8_t>* {
+        auto it = tables.find(name);
+        return it == tables.end() ? nullptr : &it->second;
+    };
+    const auto* pool = get("_StringPool");
+    const auto* data = get("_StringData");
+    const auto* columns = get("_Columns");
+    if (!pool || !data || !columns || pool->size() < 4) return mapping;
+    // String pool: 4-byte header (codepage), then (length, refcount)
+    // pairs; length 0 with a refcount means a following uint32 holds
+    // the real length (the licence-text string). Index 0 is null.
+    std::vector<std::string> strings(1);
+    {
+        size_t p = 4, off = 0;
+        while (p + 4 <= pool->size()) {
+            uint16_t len = rd16(*pool, p);
+            uint16_t ref = rd16(*pool, p + 2);
+            p += 4;
+            uint32_t length = len;
+            if (len == 0 && ref != 0) {
+                if (p + 4 > pool->size()) return mapping;
+                length = rd32(*pool, p);
+                p += 4;
+            }
+            if (off + length > data->size()) return mapping;
+            strings.emplace_back(
+                reinterpret_cast<const char*>(data->data() + off),
+                length);
+            off += length;
+            if (strings.size() > 1000000) return mapping;
+        }
+        if (off != data->size()) return mapping;
+    }
+    auto string_at = [&](uint32_t index) -> std::string {
+        return index < strings.size() ? strings[index] : std::string();
+    };
+    // String references are 2 bytes, or 3 once the pool outgrows
+    // 65535 strings. Try the plausible width first and require the
+    // File table schema to appear before trusting either.
+    for (int ref_width : (strings.size() > 65535
+                              ? std::vector<int>{3, 2}
+                              : std::vector<int>{2, 3})) {
+        // _Columns has a fixed schema: Table(string), Number(int16),
+        // Name(string), Type(int16), stored column by column.
+        size_t row_width = 2 * static_cast<size_t>(ref_width) + 4;
+        if (columns->size() % row_width != 0) continue;
+        size_t rows = columns->size() / row_width;
+        auto read_ref = [&](const std::vector<uint8_t>& raw,
+                            size_t off) {
+            uint32_t v = 0;
+            for (int i = 0; i < ref_width; ++i)
+                v |= static_cast<uint32_t>(raw[off + i]) << (8 * i);
+            return v;
+        };
+        std::map<std::string, std::vector<MsiColumn>> schema;
+        size_t base = 0;
+        std::vector<uint32_t> table_refs(rows), name_refs(rows);
+        std::vector<int> numbers(rows);
+        std::vector<uint16_t> types(rows);
+        for (size_t r = 0; r < rows; ++r)
+            table_refs[r] = read_ref(*columns, base + r * ref_width);
+        base += rows * ref_width;
+        for (size_t r = 0; r < rows; ++r)
+            numbers[r] = rd16(*columns, base + 2 * r) - 0x8000;
+        base += 2 * rows;
+        for (size_t r = 0; r < rows; ++r)
+            name_refs[r] = read_ref(*columns, base + r * ref_width);
+        base += rows * ref_width;
+        for (size_t r = 0; r < rows; ++r)
+            types[r] = rd16(*columns, base + 2 * r);
+        for (size_t r = 0; r < rows; ++r)
+            schema[string_at(table_refs[r])].push_back(
+                {numbers[r], string_at(name_refs[r]), types[r]});
+        auto has_column = [&](const char* table, const char* column) {
+            auto it = schema.find(table);
+            if (it == schema.end()) return false;
+            for (const auto& c : it->second)
+                if (c.name == column) return true;
+            return false;
+        };
+        if (!has_column("File", "File") ||
+            !has_column("File", "FileName") ||
+            !has_column("Component", "Directory_") ||
+            !has_column("Directory", "DefaultDir"))
+            continue;
+        // Generic table read: string columns only, by column name.
+        // Column type bits 10-11: 3 = string, 2 = binary (both a
+        // reference), 0/1 = integer whose width is the low byte.
+        auto read_table = [&](const char* table) {
+            std::vector<std::map<std::string, std::string>> out;
+            const auto* raw = get(table);
+            auto it = schema.find(table);
+            if (!raw || it == schema.end()) return out;
+            std::vector<MsiColumn> cols = it->second;
+            std::sort(cols.begin(), cols.end(),
+                      [](const MsiColumn& a, const MsiColumn& b) {
+                          return a.number < b.number;
+                      });
+            std::vector<size_t> widths;
+            size_t width = 0;
+            for (const auto& c : cols) {
+                int kind = (c.type >> 10) & 3;
+                size_t w = (kind == 3 || kind == 2)
+                               ? static_cast<size_t>(ref_width)
+                               : (c.type & 0xff);
+                if (w == 0 || w > 8) return out;
+                widths.push_back(w);
+                width += w;
+            }
+            if (width == 0 || raw->size() % width != 0) return out;
+            size_t count = raw->size() / width;
+            out.assign(count, {});
+            size_t off = 0;
+            for (size_t i = 0; i < cols.size(); ++i) {
+                bool is_string = ((cols[i].type >> 10) & 3) == 3;
+                for (size_t r = 0; r < count; ++r) {
+                    if (is_string)
+                        out[r][cols[i].name] =
+                            string_at(read_ref(*raw, off));
+                    off += widths[i];
+                }
+            }
+            return out;
+        };
+        auto directories = read_table("Directory");
+        auto components = read_table("Component");
+        auto files = read_table("File");
+        if (files.empty()) continue;
+        std::map<std::string, std::pair<std::string, std::string>> dirs;
+        for (const auto& row : directories)
+            dirs[row.at("Directory")] = {row.at("Directory_Parent"),
+                                         row.at("DefaultDir")};
+        std::function<std::string(const std::string&, int)> dir_path =
+            [&](const std::string& key, int depth) -> std::string {
+            if (key.empty() || key == "TARGETDIR" || depth > 32)
+                return "";
+            auto it = dirs.find(key);
+            if (it == dirs.end()) return "";
+            std::string parent = dir_path(it->second.first, depth + 1);
+            std::string own = msi_long_name(it->second.second);
+            bool is_dir = false;
+            std::string safe = (own == "." || own == "SourceDir")
+                                   ? ""
+                                   : safe_entry_name(own, is_dir);
+            if (safe.empty()) return parent;
+            return parent.empty() ? safe : parent + "/" + safe;
+        };
+        std::map<std::string, std::string> component_dir;
+        for (const auto& row : components)
+            component_dir[row.at("Component")] =
+                dir_path(row.at("Directory_"), 0);
+        std::set<std::string> used;
+        for (const auto& row : files) {
+            std::string key = row.at("File");
+            std::string name = msi_long_name(row.at("FileName"));
+            bool is_dir = false;
+            std::string safe = safe_entry_name(name, is_dir);
+            if (key.empty() || safe.empty() || is_dir) continue;
+            std::string dir;
+            auto cit = component_dir.find(row.at("Component_"));
+            if (cit != component_dir.end()) dir = cit->second;
+            std::string target = dir.empty() ? safe : dir + "/" + safe;
+            if (!used.insert(lower(target)).second) continue;
+            mapping[key] = target;
+        }
+        if (!mapping.empty()) return mapping;
+    }
+    return mapping;
+}
+
 bool extract_msi_ole(const std::vector<uint8_t>& bytes,
                      const std::string& out_dir,
                      const ExtractOptions& options,
@@ -813,10 +1051,13 @@ bool extract_msi_ole(const std::vector<uint8_t>& bytes,
         }
         return out;
     };
-    // Directory.
+    // Directory entries, with the red-black tree links so only the
+    // root storage is read (substorages are language transforms).
     struct Entry {
         std::string name;
+        bool is_table = false;
         uint8_t type = 0;
+        uint32_t left = kFree, right = kFree, child = kFree;
         uint32_t start = 0;
         uint64_t size = 0;
     };
@@ -825,14 +1066,18 @@ bool extract_msi_ole(const std::vector<uint8_t>& bytes,
         auto dir = read_chain(first_dir, 1ull << 26, fat, sector_size,
                               nullptr);
         for (size_t off = 0; off + 128 <= dir.size(); off += 128) {
-            uint16_t name_len = rd16(dir, off + 64);
-            if (name_len < 2 || name_len > 64) continue;
             Entry e;
-            for (size_t i = 0; i + 2 < name_len; i += 2) {
-                uint16_t ch = rd16(dir, off + i);
-                e.name += ch < 128 ? static_cast<char>(ch) : '?';
+            uint16_t name_len = rd16(dir, off + 64);
+            if (name_len >= 2 && name_len <= 64) {
+                std::vector<uint16_t> raw;
+                for (size_t i = 0; i + 2 < name_len; i += 2)
+                    raw.push_back(rd16(dir, off + i));
+                e.name = decode_msi_stream_name(raw, e.is_table);
             }
             e.type = dir[off + 66];
+            e.left = rd32(dir, off + 68);
+            e.right = rd32(dir, off + 72);
+            e.child = rd32(dir, off + 76);
             e.start = rd32(dir, off + 116);
             e.size = rd32(dir, off + 120) |
                      (static_cast<uint64_t>(rd32(dir, off + 124)) << 32);
@@ -840,6 +1085,23 @@ bool extract_msi_ole(const std::vector<uint8_t>& bytes,
         }
     }
     if (entries.empty()) return fail("This MSI has no readable streams.");
+    std::vector<size_t> root_entries;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].type != 5) continue;
+        std::set<uint32_t> seen;
+        std::function<void(uint32_t)> walk = [&](uint32_t idx) {
+            if (idx >= entries.size() || !seen.insert(idx).second)
+                return;
+            walk(entries[idx].left);
+            root_entries.push_back(idx);
+            walk(entries[idx].right);
+        };
+        walk(entries[i].child);
+        break;
+    }
+    if (root_entries.empty())
+        for (size_t i = 0; i < entries.size(); ++i)
+            root_entries.push_back(i);
     // Mini stream (root entry) + miniFAT.
     std::vector<uint8_t> mini_stream;
     std::vector<uint32_t> minifat;
@@ -854,15 +1116,28 @@ bool extract_msi_ole(const std::vector<uint8_t>& bytes,
             minifat.push_back(rd32(raw, i));
     }
     std::vector<CabFile> files;
+    std::map<std::string, std::vector<uint8_t>> tables;
     std::string cab_problem;
     size_t cab_no = 0;
-    for (const auto& e : entries) {
+    for (size_t idx : root_entries) {
+        const Entry& e = entries[idx];
         if (e.type != 2 || e.size == 0) continue;  // streams only
+        bool wanted_table = e.is_table &&
+            (e.name == "_StringPool" || e.name == "_StringData" ||
+             e.name == "_Columns" || e.name == "File" ||
+             e.name == "Component" || e.name == "Directory");
+        if (!wanted_table && e.size > options.max_total_bytes &&
+            e.name.find(".cab") == std::string::npos)
+            continue;
         std::vector<uint8_t> data =
             e.size >= cutoff
                 ? read_chain(e.start, e.size, fat, sector_size, nullptr)
                 : read_chain(e.start, e.size, minifat, mini_size,
                              &mini_stream);
+        if (wanted_table) {
+            tables[e.name] = data;
+            continue;
+        }
         if (data.size() < 4 || std::memcmp(data.data(), "MSCF", 4) != 0)
             continue;
         std::vector<CabFile> cab_files;
@@ -879,13 +1154,38 @@ bool extract_msi_ole(const std::vector<uint8_t>& bytes,
         return fail(cab_problem.empty()
                         ? "No embedded cabinet was found in this MSI."
                         : cab_problem + ".");
+    // Restore real file names and target folders from the tables.
+    auto mapping = msi_file_map(tables);
+    size_t renamed = 0;
+    std::string example;
+    for (auto& f : files) {
+        std::string key = f.name;
+        size_t slash = key.find_last_of('/');
+        std::string prefix =
+            slash == std::string::npos ? "" : key.substr(0, slash + 1);
+        if (slash != std::string::npos) key = key.substr(slash + 1);
+        auto it = mapping.find(key);
+        if (it == mapping.end()) continue;
+        f.name = prefix + it->second;
+        ++renamed;
+        if (example.empty()) example = it->second;
+    }
     // Single cabinet: drop the cab1/ prefix for a cleaner result.
     if (cab_no == 1)
         for (auto& f : files)
             if (f.name.starts_with("cab1/")) f.name = f.name.substr(5);
-    return write_cab_files(std::move(files),
-                           "MSI package (embedded cabinet)",
-                           out_dir, options, result);
+    bool done = write_cab_files(
+        std::move(files),
+        renamed ? "MSI package (embedded cabinet, names restored)"
+                : "MSI package (embedded cabinet)",
+        out_dir, options, result);
+    if (done && result.ok && renamed) {
+        result.explanation +=
+            "\nReal file names and folders were restored from the "
+            "MSI's own tables for " + std::to_string(renamed) +
+            " file(s) (for example " + example + ").";
+    }
+    return done;
 }
 
 }  // namespace
