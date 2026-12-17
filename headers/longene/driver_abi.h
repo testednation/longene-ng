@@ -13,3 +13,14 @@ typedef struct LONGENE_DRIVER_OBJECT {
     uint32_t magic_out; /* synthetic drivers set LONGENE_DRIVER_MAGIC */
     uint32_t reserved;
 } LONGENE_DRIVER_OBJECT;
+
+/* Simplified IRP for device-control dispatch. Buffered IOCTLs:
+ * buffer carries input in and output out; the driver sets
+ * information to the number of output bytes and returns NTSTATUS. */
+typedef struct LONGENE_IRP {
+    uint32_t ioctl_code;
+    uint32_t input_length;
+    uint32_t output_length;
+    uint32_t information; /* bytes returned */
+    uint8_t* buffer;
+} LONGENE_IRP;
