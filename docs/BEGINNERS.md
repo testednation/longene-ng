@@ -77,7 +77,9 @@ Longene-ng is being built now (milestones M1-M2). Today: device
 detection, readiness checks, driver-folder scanning, the demo, and
 (0.3.0) all the behind-the-scenes building blocks drivers rely on --
 named devices, waiting safely, timers, and safe memory handling.
-That completes milestone M1. You never see these
+That completed milestone M1. Now (0.4.0) you can also install
+a vendor driver folder with `longenectl install <folder>` and
+see it matched to your device in `longenectl probe`. You never see these
 directly; they are what lets a real driver feel at home.
 Running real vendor drivers is the next milestone. Nothing here can
 damage your dongle or your files: devices are only ever talked to,

@@ -2,6 +2,7 @@
 #include "longene/classify.hpp"
 #include "longene/irp.hpp"
 #include "longene/kernel.hpp"
+#include "longene/store.hpp"
 #include "longene/synthetic.hpp"
 #include "longene/usb.hpp"
 #include "longene/version.hpp"
@@ -27,7 +28,8 @@ static void usage() {
         << "  longenectl probe    list plugged-in USB devices in plain language\n"
         << "  longenectl doctor   check this computer is ready, with fixes for anything missing\n"
         << "\nAdvanced commands:\n"
-        << "  longenectl install <dir>   scan a vendor driver folder (INF/.sys/.cat)\n"
+        << "  longenectl install <dir>   install a vendor driver folder (INF/.sys/.cat)\n"
+        << "  longenectl drivers         list installed drivers\n"
         << "  longenectl run <exe>       run a Windows program (coming in M2)\n"
         << "  longenectl trace           record a problem report (coming in M2)\n"
         << "  longenectl --version\n";
@@ -101,8 +103,12 @@ static int cmd_probe() {
         auto c = classify(d);
         std::printf("%-9s %-38s %-24s %s\n", id, name.c_str(), tier_name(c.tier),
                     c.reason.c_str());
+        DriverStore store(default_store_path());
+        for (const auto& match : store.find_for_usb(d.vendor_id, d.product_id))
+            std::cout << "           driver installed: " << match.info.provider
+                      << " " << match.info.driver_version << "\n";
     }
-    std::cout << "\nTiers are provisional until a driver package is installed "
+    std::cout << "\nTip: install a vendor driver with 'longenectl install <folder>', "
                  "(longenectl install).\n";
     return 0;
 }
@@ -129,7 +135,7 @@ static int cmd_doctor() {
          "optional; needed only for tight industrial timing");
     line("longene.ko", exists("/sys/module/longene"),
          "optional kernel shim not loaded (Tiers 0-2/4 still work)");
-    std::cout << "\nM0 skeleton: probe/doctor/install-scan work; driver hosting "
+    std::cout << "\nM2 in progress: probe/doctor/demo/install/drivers work; running real drivers is next."
                  "lands in M1-M2.\n";
     return 0;
 }
@@ -148,43 +154,49 @@ static int cmd_start() {
               << "  * Have a vendor driver folder? Run:  longenectl install <folder>\n"
               << "  * Something looks wrong above? Each [--] line says how to fix it.\n"
               << "  * New to all this? Read docs/BEGINNERS.md -- it assumes nothing.\n\n"
-              << "Honest status: driver hosting is being built now (M1/M2).\n"
-              << "Today you can probe devices, check readiness, and run the demo.\n";
+              << "Honest status: M1 complete, M2 in progress. Today you can probe\n"
+              << "devices, install drivers, check readiness, and run the demo.\n";
     return 0;
 }
 
-static int cmd_install(const std::string& dir) {
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) {
-        std::cerr << "install: not a directory: " << dir << "\n";
-        return 2;
-    }
-    static const std::regex hwid(R"(VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4}))");
-    int infs = 0, sys = 0, cats = 0;
-    for (const auto& e : fs::recursive_directory_iterator(dir, ec)) {
-        if (!e.is_regular_file()) continue;
-        std::string ext = e.path().extension().string();
-        for (auto& ch : ext) ch = static_cast<char>(std::tolower(ch));
-        if (ext == ".sys") ++sys;
-        if (ext == ".cat") ++cats;
-        if (ext == ".inf") {
-            ++infs;
-            std::ifstream in(e.path());
-            std::string text((std::istreambuf_iterator<char>(in)),
-                             std::istreambuf_iterator<char>());
-            std::cout << "INF: " << e.path().filename().string() << "\n";
-            auto begin = std::sregex_iterator(text.begin(), text.end(), hwid);
-            for (auto it = begin; it != std::sregex_iterator(); ++it)
-                std::cout << "  hardware ID: USB\\VID_" << (*it)[1].str()
-                          << "&PID_" << (*it)[2].str() << "\n";
+static int cmd_install(const std::string& dir, bool force) {
+    DriverStore store(default_store_path());
+    auto result = store.install(dir, force);
+    std::cout << result.message << "\n";
+    if (result.ok && result.driver) {
+        const auto& d = *result.driver;
+        for (const auto& model : d.info.models) {
+            std::cout << "  supports: " << model.description;
+            for (const auto& hwid : model.hardware_ids)
+                std::cout << "  [" << hwid << "]";
+            std::cout << "\n";
         }
+        for (const auto& warning : d.info.warnings)
+            std::cout << "  note: " << warning << "\n";
+        std::cout << "  stored safely with file fingerprints (hash pinning) in:\n"
+                  << "  " << store.root().string() << "\n";
     }
-    std::printf("Package scan: %d INF, %d .sys, %d .cat\n", infs, sys, cats);
-    if (infs == 0 || sys == 0) {
-        std::cout << "Not a complete driver package (need at least one INF and .sys).\n";
-        return 1;
+    return result.ok ? 0 : 1;
+}
+
+static int cmd_drivers() {
+    DriverStore store(default_store_path());
+    auto drivers = store.list();
+    if (drivers.empty()) {
+        std::cout << "No drivers installed yet.\n"
+                  << "Install one with:  longenectl install <vendor driver folder>\n";
+        return 0;
     }
-    std::cout << "M0: scan only. Driver-store install + hash pinning lands in M2.\n";
+    std::cout << "Installed drivers (" << drivers.size() << "):\n";
+    for (const auto& d : drivers) {
+        std::string problem;
+        bool ok = store.verify(d, problem);
+        std::cout << "  " << d.info.provider << " " << d.info.driver_version
+                  << "  [" << d.id << "]"
+                  << (ok ? "" : "  WARNING: " + problem) << "\n";
+        for (const auto& model : d.info.models)
+            std::cout << "      supports: " << model.description << "\n";
+    }
     return 0;
 }
 
@@ -197,7 +209,13 @@ int main(int argc, char** argv) {
     if (cmd == "demo") return cmd_demo();
     if (cmd == "probe") return cmd_probe();
     if (cmd == "doctor") return cmd_doctor();
-    if (cmd == "install" && argc >= 3) return cmd_install(argv[2]);
+    if (cmd == "drivers") return cmd_drivers();
+    if (cmd == "install") {
+        bool force = argc >= 4 && std::string(argv[argc - 1]) == "--force";
+        if (argc >= 3) return cmd_install(argv[2], force);
+        std::cout << "Usage: longenectl install <vendor driver folder> [--force]\n";
+        return 2;
+    }
     if (cmd == "run") {
         std::cout << "run: not yet implemented (M2). Use `probe`/`doctor` for now.\n";
         return 2;
