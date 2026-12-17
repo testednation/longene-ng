@@ -25,14 +25,15 @@ What works today (tested, see the test suite):
 - Installer checker: classify vendor dongle installers without
   running them (`longenectl check-installer`,
   docs/DONGLE_MANUFACTURERS.md)
-- Installer payload extraction (2.6.0): unpack ZIP driver payloads
+- Installer payload extraction: unpack ZIP + CAB (Burn/MSI)
+  driver payloads without running vendor code
   (stored + deflate, via zlib when present) and ZIP payloads embedded
   in a PE file, without executing vendor code
   (`longenectl extract-installer <file> [--out <dir>] [--force]`).
   Traversal/absolute paths, symlinks, duplicates and oversized
   archives are refused; existing files are never overwritten without
-  --force. MSI / WiX Burn / NSIS / Inno / InstallShield payloads are
-  detected and answered with plain-language guidance, not extracted.
+  --force. NSIS / Inno / InstallShield / LZX payloads are detected
+  and answered with plain-language guidance, not extracted.
   Reports the INF package folders found and the exact
   `longenectl install <folder>` next step
 - Service shim: SCM-like registry + localhost TCP forwarding for
