@@ -17,6 +17,33 @@ static void* g_buffer;
 
 static int32_t dispatch(void* device, void* irp_ptr) {
     (void)device;
+    /* Genuine IRP? Type field == IO_TYPE_IRP. */
+    if (*(uint16_t*)irp_ptr == LONGENE_NT_IRP_TYPE) {
+        uint8_t* irp = (uint8_t*)irp_ptr;
+        uint8_t* stack = *(uint8_t**)(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET);
+        uint32_t code = *(uint32_t*)(stack + LONGENE_NT_STACK_IOCTL_CODE_OFFSET);
+        uint32_t in_len = *(uint32_t*)(stack + LONGENE_NT_STACK_INPUT_LENGTH_OFFSET);
+        uint32_t out_len = *(uint32_t*)(stack + LONGENE_NT_STACK_OUTPUT_LENGTH_OFFSET);
+        uint8_t* buffer = *(uint8_t**)(irp + LONGENE_NT_IRP_SYSTEM_BUFFER_OFFSET);
+        int32_t status = 0;
+        uint32_t info = 0;
+        if (code == IOCTL_GET_SERIAL) {
+            static const char serial[] = "SYNTH-0001";
+            uint32_t n = sizeof(serial) - 1;
+            if (out_len < n) status = (int32_t)0xC0000023;
+            else {
+                for (uint32_t i = 0; i < n; ++i) buffer[i] = (uint8_t)serial[i];
+                info = n;
+            }
+        } else if (code == IOCTL_ECHO) {
+            info = in_len;
+        } else {
+            status = (int32_t)0xC0000010;
+        }
+        *(int32_t*)(irp + LONGENE_NT_IRP_IO_STATUS_OFFSET) = status;
+        *(uint64_t*)(irp + LONGENE_NT_IRP_IO_STATUS_OFFSET + 8) = info;
+        return status;
+    }
     LONGENE_IRP* irp = (LONGENE_IRP*)irp_ptr;
     if (irp->ioctl_code == IOCTL_GET_SERIAL) {
         static const char serial[] = "SYNTH-0001";
@@ -40,6 +67,11 @@ int32_t DriverEntry(LONGENE_DRIVER_OBJECT* driver, const uint16_t* registry) {
     g_buffer = ExAllocatePoolWithTag(0 /*NonPaged*/, 256, 0x54535953 /*'SYST'*/);
     if (!g_buffer) return (int32_t)0xC000009A; /* STATUS_INSUFFICIENT_RESOURCES */
     driver->MajorFunction[LONGENE_IRP_MJ_DEVICE_CONTROL] = (void*)&dispatch;
+    /* Also register at the genuine DRIVER_OBJECT offset. */
+    *(void**)((uint8_t*)driver +
+              LONGENE_NT_DRIVER_OBJECT_MAJOR_FUNCTION_OFFSET +
+              LONGENE_IRP_MJ_DEVICE_CONTROL * sizeof(void*)) =
+        (void*)&dispatch;
     driver->magic_out = LONGENE_DRIVER_MAGIC;
     return 0; /* STATUS_SUCCESS */
 }
