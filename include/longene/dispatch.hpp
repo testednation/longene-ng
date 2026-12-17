@@ -1,7 +1,9 @@
 #pragma once
 // Driver dispatch routing: after DriverEntry fills MajorFunction,
-// route IOCTLs into the driver's device-control routine through
-// Longene's simplified IRP ABI (headers/longene/driver_abi.h).
+// route IOCTLs into the driver's device-control routine.
+// Genuine Windows DRIVER_OBJECT/IRP/IO_STACK_LOCATION layouts
+// are used when the driver registers at the genuine offset;
+// Longene's simplified ABI remains as a synthetic fallback.
 // Runs vendor code: only call this inside the supervised host
 // process (or tests with the synthetic driver), never in longened.
 #include "longene/irp.hpp"
@@ -39,6 +41,10 @@ class DriverSession {
     std::optional<LoadedDriver> driver_;
     void* object_ = nullptr;    // LONGENE_DRIVER_OBJECT (owned)
     void* dispatch_ = nullptr;  // MajorFunction[DEVICE_CONTROL]
+    bool genuine_ = false;      // genuine NT layouts in use
+    public:
+    bool genuine_layout() const { return genuine_; }
+    private:
 };
 
 }  // namespace longene
