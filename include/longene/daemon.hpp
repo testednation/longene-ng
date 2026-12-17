@@ -97,6 +97,7 @@ std::string run_daemon(const DaemonOptions& options,
 // naming what the daemon can see.
 ipc::Response daemon_handle(const ipc::Message& message,
                             const DeviceWatcher& watcher,
-                            SoftwareDongle* software_dongle);
+                            SoftwareDongle* software_dongle,
+                            const std::filesystem::path& host_socket = {});
 
 }  // namespace longene
