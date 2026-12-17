@@ -43,6 +43,10 @@ const char* verdict_name(InstallerVerdict verdict);
 // executing vendor code. Supported: ZIP archives (stored + deflate
 // entries), ZIP payloads embedded in a PE file, and CAB payloads
 // (WiX Burn containers, MSI-embedded cabinets; MSZIP/stored).
+// MSI extraction (3.1.0) also reads the MSI database tables and
+// restores real file names/target folders over the cabinet's
+// hashed fil<hash> names, so an INF package folder comes out
+// directly installable.
 // NSIS / Inno / InstallShield / LZX payloads are detected and
 // answered with plain-language guidance instead -- never a fake
 // success.
