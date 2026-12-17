@@ -29,8 +29,18 @@ UrbResult validate_urb(const Urb& urb) {
                 return bad("transfer is larger than 16 MB; split it up");
             return UrbResult{};
         case UrbFunction::IsochronousTransfer:
-            return UrbResult{NtStatus::NotSupported, 0,
-                             "isochronous (streaming) transfers land in M5"};
+            if ((urb.endpoint & 0x7f) == 0)
+                return bad("isochronous transfers cannot use endpoint 0");
+            if (urb.packet_size == 0 || urb.packet_size > 3072)
+                return bad("isochronous packet size must be 1..3072 bytes");
+            if (urb.buffer.empty() ||
+                urb.buffer.size() % urb.packet_size != 0)
+                return bad("isochronous buffer must hold a whole number "
+                           "of packets");
+            if (urb.packet_count() > 1024)
+                return bad("isochronous transfer has too many packets; "
+                           "split it up");
+            return UrbResult{};
         case UrbFunction::SelectConfiguration:
         case UrbFunction::SelectInterface:
         case UrbFunction::AbortPipe:
