@@ -41,10 +41,11 @@ const char* verdict_name(InstallerVerdict verdict);
 
 // Payload extraction (2.6.0): unpack a driver payload WITHOUT ever
 // executing vendor code. Supported: ZIP archives (stored + deflate
-// entries) and ZIP payloads embedded in a PE file (self-extracting
-// style). MSI / WiX Burn / NSIS / Inno / InstallShield payloads are
-// detected and answered with plain-language guidance instead --
-// never a fake success.
+// entries), ZIP payloads embedded in a PE file, and CAB payloads
+// (WiX Burn containers, MSI-embedded cabinets; MSZIP/stored).
+// NSIS / Inno / InstallShield / LZX payloads are detected and
+// answered with plain-language guidance instead -- never a fake
+// success.
 //
 // Safety rules, always: absolute paths and ".." traversal are
 // rejected, entry count and total extracted size are capped, nothing
