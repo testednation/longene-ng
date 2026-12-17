@@ -52,15 +52,14 @@ What works today (tested, see the test suite):
 - Packaging + licensing: CPack .tar.gz/.deb, systemd user unit,
   udev rule, beginner install doc (docs/PACKAGING.md);
   LGPL-2.1-or-later finalised, kernel module GPL-2.0
-- Driver dispatch routing: host loads the .sys, calls
-  DriverEntry, and routes IOCTLs into its device-control
-  routine (synthetic .sys serial/echo proven end to end)
+- Driver dispatch routing with genuine DRIVER_OBJECT/IRP/
+  IO_STACK_LOCATION layouts (simplified ABI fallback);
+  synthetic .sys serial/echo proven through the genuine path
 
 What still needs real hardware or deeper work:
 
 - A real vendor dongle/driver end-to-end (only synthetic so far);
-  real vendor dispatch against real hardware (IRP translation
-  for genuine DRIVER_OBJECT/IRP layouts)
+  real vendor dispatch against real hardware
 - WDFLDR function-table binding for full KMDF drivers
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
 - Tier 4 auto-routing + RemoteApp presentation
