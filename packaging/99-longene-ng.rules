@@ -1,0 +1,6 @@
+# Longene-ng: let the logged-in user talk to USB dongles/industrial
+# devices without root. Install to /etc/udev/rules.d/ (the .deb does
+# this for you), then unplug and replug the device.
+# Deliberately broad for a single-user workstation; narrow the
+# idVendor/idProduct match if this machine is shared.
+SUBSYSTEM=="usb", MODE="0660", GROUP="plugdev", TAG+="uaccess"
