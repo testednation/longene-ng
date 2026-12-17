@@ -1,5 +1,6 @@
 #include "longene/daemon.hpp"
 
+#include "longene/supervisor.hpp"
 #include "longene/usb.hpp"
 
 #include <atomic>
@@ -210,6 +211,7 @@ std::string run_daemon(const DaemonOptions& options,
     ::chmod(socket_path.c_str(), 0600);
 
     DeviceWatcher watcher(installed, policy, store_for_verify, log);
+    HostSupervisor supervisor(log);
     std::optional<SoftwareDongle> dongle;
     if (options.software_dongle) {
         dongle.emplace();
@@ -237,7 +239,37 @@ std::string run_daemon(const DaemonOptions& options,
     while (!g_stop &&
            (options.max_polls == 0 || polls < options.max_polls) &&
            (options.max_messages == 0 || answered < options.max_messages)) {
-        watcher.poll(enumerate_usb_sysfs(options.usb_root));
+        for (const auto& event :
+             watcher.poll(enumerate_usb_sysfs(options.usb_root))) {
+            std::string key = DeviceWatcher::device_key(event.device);
+            if (!event.added) {
+                supervisor.stop(key);
+            } else if (event.claimed && event.plan.driver) {
+                // First .sys in the stored package is the driver
+                // to host for this device.
+                std::string sys;
+                std::error_code walk_ec;
+                for (const auto& entry : fs::recursive_directory_iterator(
+                         event.plan.driver->path, walk_ec)) {
+                    std::string name = entry.path().filename().string();
+                    if (name.size() > 4 &&
+                        (name.ends_with(".sys") || name.ends_with(".SYS"))) {
+                        sys = entry.path().string();
+                        break;
+                    }
+                }
+                if (sys.empty()) {
+                    if (log)
+                        log("no .sys file in the installed driver "
+                            "package, so no driver host was started");
+                } else {
+                    std::string host_error = supervisor.start(
+                        {key, {options.host_program, "serve", sys}});
+                    if (!host_error.empty() && log) log(host_error);
+                }
+            }
+        }
+        supervisor.poll();
         ++polls;
 
         pollfd pfd{listener, POLLIN, 0};
@@ -279,6 +311,7 @@ std::string run_daemon(const DaemonOptions& options,
         ::close(conn);
     }
 
+    supervisor.stop_all();
     sigaction(SIGINT, &old_int, nullptr);
     sigaction(SIGTERM, &old_term, nullptr);
     ::close(listener);
