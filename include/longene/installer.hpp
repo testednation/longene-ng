@@ -39,4 +39,39 @@ InstallerReport analyze_installer(const std::vector<uint8_t>& bytes,
                                   const std::string& filename);
 const char* verdict_name(InstallerVerdict verdict);
 
+// Payload extraction (2.6.0): unpack a driver payload WITHOUT ever
+// executing vendor code. Supported: ZIP archives (stored + deflate
+// entries) and ZIP payloads embedded in a PE file (self-extracting
+// style). MSI / WiX Burn / NSIS / Inno / InstallShield payloads are
+// detected and answered with plain-language guidance instead --
+// never a fake success.
+//
+// Safety rules, always: absolute paths and ".." traversal are
+// rejected, entry count and total extracted size are capped, nothing
+// is written outside the output folder, and existing files are not
+// overwritten unless the output folder is fresh/empty or force=true.
+struct ExtractOptions {
+    bool force = false;
+    size_t max_entries = 4096;
+    uint64_t max_total_bytes = 512ull * 1024 * 1024;
+    uint64_t max_entry_bytes = 256ull * 1024 * 1024;
+};
+
+struct ExtractResult {
+    bool ok = false;         // files were extracted
+    bool supported = false;  // format is one we can extract
+    std::string kind;        // as in InstallerReport
+    std::string out_dir;
+    std::vector<std::string> extracted_files;    // relative to out_dir
+    std::vector<std::string> rejected_entries;   // unsafe/unsupported names
+    std::vector<std::string> driver_package_dirs;  // folders holding .inf
+    std::string explanation;   // plain language, beginner-first
+    std::string next_command;  // exact next step, when there is one
+};
+
+ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
+                                const std::string& filename,
+                                const std::string& out_dir,
+                                const ExtractOptions& options = {});
+
 }  // namespace longene
