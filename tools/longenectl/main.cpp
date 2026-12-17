@@ -7,6 +7,7 @@
 #include "longene/tiers.hpp"
 #include "longene/installer.hpp"
 #include "longene/serial.hpp"
+#include "longene/vm.hpp"
 #include "longene/service_shim.hpp"
 #include "longene/software_dongle.hpp"
 #include "longene/synthetic.hpp"
@@ -391,6 +392,64 @@ static int cmd_com_ports() {
     return 0;
 }
 
+
+static int cmd_vm(int argc, char** argv) {
+    std::string mode = argc > 2 ? argv[2] : "plan";
+    std::string iso, disk;
+    int disk_gb = 32;
+    for (int i = 3; i + 1 < argc; i += 2) {
+        std::string key = argv[i], value = argv[i + 1];
+        if (key == "--iso") iso = value;
+        else if (key == "--disk") disk = value;
+        else if (key == "--size-gb") disk_gb = std::stoi(value);
+    }
+    if (iso.empty() || disk.empty()) {
+        std::cout << "Usage: longenectl vm plan|create --iso <windows.iso> "
+                     "--disk <disk.qcow2> [--size-gb 32]\n"
+                     "Tier 4 uses your own licensed Windows ISO; "
+                     "Longene-ng never\ndownloads or activates Windows.\n";
+        return 2;
+    }
+    auto plan = plan_vm_provision(iso, disk, disk_gb);
+    if (!plan.problem.empty()) {
+        std::cout << plan.problem << "\n";
+        return 1;
+    }
+    std::cout << "Tier 4 micro-VM plan:\n";
+    for (size_t i = 0; i < plan.steps.size(); ++i)
+        std::cout << "  " << (i + 1) << ". " << plan.steps[i] << "\n";
+    auto show = [](const std::vector<std::string>& argv) {
+        for (const auto& arg : argv) std::cout << arg << " ";
+        std::cout << "\n";
+    };
+    std::cout << "Disk command: ";
+    show(plan.create_disk_command);
+    std::cout << "Install command: ";
+    show(plan.install_command);
+    if (mode == "plan") {
+        std::cout << "Dry run only. Run 'longenectl vm create ...' to "
+                     "make the disk\nand autounattend.xml.\n";
+        return 0;
+    }
+    if (mode == "create") {
+        std::string error = create_vm_disk(plan);
+        if (!error.empty()) {
+            std::cout << error << "\n";
+            return 1;
+        }
+        error = write_autounattend(plan);
+        if (!error.empty()) {
+            std::cout << error << "\n";
+            return 1;
+        }
+        std::cout << "Disk and autounattend.xml created. Next: run the "
+                     "install\ncommand above once to install Windows.\n";
+        return 0;
+    }
+    std::cout << "Unknown vm mode: " << mode << "\n";
+    return 2;
+}
+
 static int cmd_plan() {
     DriverStore store(default_store_path());
     auto installed = store.list();
@@ -468,6 +527,7 @@ int main(int argc, char** argv) {
     if (cmd == "check-installer") return cmd_check_installer(argc, argv);
     if (cmd == "service-shim") return cmd_service_shim(argc, argv);
     if (cmd == "com-ports") return cmd_com_ports();
+    if (cmd == "vm") return cmd_vm(argc, argv);
     if (cmd == "install") {
         bool force = argc >= 4 && std::string(argv[argc - 1]) == "--force";
         if (argc >= 3) return cmd_install(argv[2], force);
