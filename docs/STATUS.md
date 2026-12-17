@@ -22,6 +22,9 @@ What works today (tested, see the test suite):
 - Installer checker: classify vendor dongle installers without
   running them (`longenectl check-installer`,
   docs/DONGLE_MANUFACTURERS.md)
+- Service shim: SCM-like registry + localhost TCP forwarding for
+  Sentinel/CodeMeter-style licence services, synthetic service
+  proven end to end (`longenectl service-shim`, docs/SERVICE_SHIM.md)
 
 What still needs real hardware or deeper work:
 

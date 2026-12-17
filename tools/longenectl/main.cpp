@@ -6,6 +6,7 @@
 #include "longene/store.hpp"
 #include "longene/tiers.hpp"
 #include "longene/installer.hpp"
+#include "longene/service_shim.hpp"
 #include "longene/software_dongle.hpp"
 #include "longene/synthetic.hpp"
 #include "../../wine-client/device_client.h"
@@ -19,6 +20,10 @@
 #include <regex>
 #include <string>
 #include <thread>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -282,6 +287,82 @@ static int cmd_check_installer(int argc, char** argv) {
     return rc;
 }
 
+
+static int cmd_service_shim(int argc, char** argv) {
+    std::string mode = argc > 2 ? argv[2] : "--list";
+    if (mode == "--list") {
+        std::cout << "Licence services Longene-ng knows how to host:\n";
+        for (const auto& profile : known_service_profiles())
+            std::cout << "  " << profile.name << " (" << profile.service
+                      << (profile.tcp_port
+                              ? ", TCP " + std::to_string(profile.tcp_port)
+                              : "")
+                      << ")\n    " << profile.note << "\n";
+        std::cout << "The shim provides the endpoint + supervision; the "
+                     "vendor service\nitself still answers, with the real "
+                     "dongle present (docs/SERVICE_SHIM.md).\n"
+                  << "Try it: longenectl service-shim --selftest\n";
+        return 0;
+    }
+    if (mode == "--selftest") {
+        SoftwareDongle dongle;
+        dongle.plug_in();
+        ServiceShim shim(
+            {"Synthetic License Service", "synthsvc", 0, "self-test"},
+            [&](const std::vector<uint8_t>& request) {
+                std::string text(request.begin(), request.end());
+                if (text != "SERIAL")
+                    return std::vector<uint8_t>{'E', 'R', 'R'};
+                ipc::Message open{ipc::MessageType::OpenDevice, 1, 0, {}};
+                std::string name = R"(\\.\SyntheticDongle)";
+                open.payload.assign(name.begin(), name.end());
+                dongle.handle(open);
+                ipc::Message ioctl{ipc::MessageType::Ioctl, 2,
+                                   synthetic::kIoctlGetSerial, {}};
+                return dongle.handle(ioctl).payload;
+            });
+        std::string error = shim.start(0);
+        if (!error.empty()) {
+            std::cout << "Service shim self-test FAILED: " << error << "\n";
+            return 1;
+        }
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(shim.port());
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        bool ok = fd >= 0 &&
+                  ::connect(fd, reinterpret_cast<sockaddr*>(&addr),
+                            sizeof(addr)) == 0;
+        std::string reply;
+        if (ok) {
+            const char request[] = "SERIAL";
+            ok = ::send(fd, request, sizeof(request) - 1, 0) > 0;
+            ::shutdown(fd, SHUT_WR);
+            char buffer[256];
+            ssize_t n;
+            while ((n = ::recv(fd, buffer, sizeof(buffer), 0)) > 0)
+                reply.append(buffer, static_cast<size_t>(n));
+            ::close(fd);
+        }
+        shim.stop();
+        if (!ok || reply != dongle.serial()) {
+            std::cout << "Service shim self-test FAILED\n";
+            return 1;
+        }
+        std::cout << "Service shim works end to end, no hardware needed:\n"
+                  << "  synthetic licence service on 127.0.0.1:"
+                  << shim.port() << "\n"
+                  << "  client asked SERIAL, dongle answered " << reply
+                  << "\n"
+                  << "Real Sentinel/CodeMeter services plug in as the "
+                     "handler;\nthe shim never invents licence answers.\n";
+        return 0;
+    }
+    std::cout << "Usage: longenectl service-shim [--list|--selftest]\n";
+    return 2;
+}
+
 static int cmd_plan() {
     DriverStore store(default_store_path());
     auto installed = store.list();
@@ -357,6 +438,7 @@ int main(int argc, char** argv) {
     if (cmd == "drivers") return cmd_drivers();
     if (cmd == "plan") return cmd_plan();
     if (cmd == "check-installer") return cmd_check_installer(argc, argv);
+    if (cmd == "service-shim") return cmd_service_shim(argc, argv);
     if (cmd == "install") {
         bool force = argc >= 4 && std::string(argv[argc - 1]) == "--force";
         if (argc >= 3) return cmd_install(argv[2], force);
