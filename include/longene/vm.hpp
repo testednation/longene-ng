@@ -7,6 +7,9 @@
 #include <string>
 #include <vector>
 
+#include "longene/broker.hpp"
+#include "longene/tiers.hpp"
+
 namespace longene {
 
 struct VmProvisionPlan {
@@ -34,5 +37,23 @@ std::string write_autounattend(const VmProvisionPlan& plan);
 // Refuses to overwrite an existing disk. "" or plain error.
 std::string create_vm_disk(const VmProvisionPlan& plan,
                            const std::string& qemu_img = "qemu-img");
+
+
+// Tier 4 auto-routing: when a device plan says only a real
+// Windows kernel will do, decide automatically whether the
+// micro-VM can take it now, and say exactly what is missing if
+// not. Pure decision; running the command stays explicit.
+struct AutoRoute {
+    bool route_to_vm = false;
+    std::vector<std::string> command;  // qemu argv when routing
+    std::vector<std::string> steps;    // plain language, in order
+    std::string explanation;
+};
+
+AutoRoute plan_auto_route(const DeviceInfo& device,
+                          const DevicePlan& plan, bool allow_tier4,
+                          const TierReadiness& tier4,
+                          const std::filesystem::path& vm_disk,
+                          int memory_mb = 4096, int cpus = 2);
 
 }  // namespace longene
