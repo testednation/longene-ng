@@ -48,5 +48,39 @@ void test_loader() {
     auto stubbed = LoadedDriver::load(bytes, empty, error);
     assert(stubbed);
     assert(stubbed->unresolved().size() == stubbed->imports().size());
+
+    // WDFLDR binding: table populated, known indices callable.
+    {
+        void* bind = shims.find("wdfldr.sys", "WdfVersionBind");
+        assert(bind);
+        alignas(8) uint8_t info[56] = {};
+        *reinterpret_cast<uint32_t*>(info) = sizeof(info);
+        *reinterpret_cast<uint32_t*>(info + 16) = 1;   // major
+        *reinterpret_cast<uint32_t*>(info + 20) = 33;  // minor
+        *reinterpret_cast<uint32_t*>(info + 32) = 458; // func count
+        void* table_ptr = nullptr;
+        *reinterpret_cast<void**>(info + 40) = &table_ptr;
+        void* globals = nullptr;
+        using Bind = __attribute__((ms_abi)) int32_t (*)(void*, void*,
+                                                         void*, void*);
+        int32_t rc = reinterpret_cast<Bind>(bind)(nullptr, nullptr,
+                                                  info, &globals);
+        assert(rc == 0 && table_ptr && globals);
+        auto** table = static_cast<void**>(table_ptr);
+        for (int i = 0; i < 458; ++i) assert(table[i]);
+        using DriverCreate = __attribute__((ms_abi)) int32_t (*)(
+            void*, void*, void*, void*, void*, void**);
+        void* driver_handle = nullptr;
+        rc = reinterpret_cast<DriverCreate>(table[116])(
+            globals, nullptr, nullptr, nullptr, nullptr, &driver_handle);
+        assert(rc == 0 && driver_handle);
+        using Retrieve = __attribute__((ms_abi)) int32_t (*)(
+            void*, void*, size_t, void**, size_t*);
+        void* buffer = nullptr;
+        size_t length = 0;
+        rc = reinterpret_cast<Retrieve>(table[269])(
+            globals, nullptr, 64, &buffer, &length);
+        assert(rc == 0 && buffer && length == 64);
+    }
     std::cout << "loader: ok (real .sys mapped, imports resolved, DriverEntry ran)\n";
 }
