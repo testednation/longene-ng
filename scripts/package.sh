@@ -10,7 +10,9 @@ cmake --build build-release -j
 mkdir -p "$OUT/longene-ng-$VERSION"
 cp build-release/longenectl build-release/longene-host build-release/longened \
    "$OUT/longene-ng-$VERSION/"
-cp README.md "$OUT/longene-ng-$VERSION/"
+cp README.md LICENSES.md COPYING.LGPL-2.1 COPYING.GPL-2.0 "$OUT/longene-ng-$VERSION/"
+cp -r packaging "$OUT/longene-ng-$VERSION/"
 cp -r docs scripts "$OUT/longene-ng-$VERSION/"
+(cd "$OUT/longene-ng-$VERSION" && sha256sum longenectl longene-host longened > SHA256SUMS)
 tar -czf "$OUT/longene-ng-$VERSION.tar.gz" -C "$OUT" "longene-ng-$VERSION"
 echo "built $OUT/longene-ng-$VERSION.tar.gz"
