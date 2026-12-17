@@ -19,6 +19,7 @@ void test_dispatch() {
     std::string error;
     auto session = DriverSession::start(bytes, error);
     assert(session && session->has_dispatch());
+    assert(session->genuine_layout());  // genuine NT IRP path
 
     auto serial = session->ioctl(synthetic::kIoctlGetSerial, {});
     assert(serial.status == NtStatus::Success);
