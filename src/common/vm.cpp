@@ -119,4 +119,60 @@ std::string create_vm_disk(const VmProvisionPlan& plan,
     return fs::exists(plan.disk) ? "" : "disk was not created";
 }
 
+
+AutoRoute plan_auto_route(const DeviceInfo& device,
+                          const DevicePlan& plan, bool allow_tier4,
+                          const TierReadiness& tier4,
+                          const std::filesystem::path& vm_disk,
+                          int memory_mb, int cpus) {
+    AutoRoute route;
+    if (plan.action != PlanAction::NeedsMicroVm) {
+        route.explanation =
+            "No micro-VM needed: " + plan.explanation;
+        return route;
+    }
+    if (!allow_tier4) {
+        route.explanation =
+            "This device needs a real Windows kernel, but Tier 4 "
+            "is off. Turn it on with allow_tier4=true in policy.conf "
+            "and Longene-ng will route it to the micro-VM "
+            "automatically.";
+        route.steps = {"Add allow_tier4=true to policy.conf",
+                       "Plug the device in again"};
+        return route;
+    }
+    if (!tier4.ready) {
+        route.explanation =
+            "This device needs the micro-VM, but this computer is "
+            "not ready for it yet: " + tier4.summary;
+        route.steps = tier4.checks;
+        route.steps.push_back(
+            "Run 'longenectl doctor' after fixing the above");
+        return route;
+    }
+    std::error_code ec;
+    if (!fs::exists(vm_disk, ec)) {
+        route.explanation =
+            "This device needs the micro-VM, but no Windows disk "
+            "exists yet at " + vm_disk.string() + ".";
+        route.steps = {
+            "Get your own licensed Windows ISO",
+            "Run: longenectl vm create --iso <your.iso> --disk " +
+                vm_disk.string(),
+            "Install Windows once in the VM, then plug the device "
+            "in again"};
+        return route;
+    }
+    route.route_to_vm = true;
+    route.command = micro_vm_command(vm_disk.string(), device.vendor_id,
+                                     device.product_id, memory_mb, cpus);
+    route.explanation =
+        "Routing this device to the Windows micro-VM automatically "
+        "(USB passthrough). Your program will see it inside Windows; "
+        "nothing is emulated.";
+    route.steps = {"Start the micro-VM with the device passed through",
+                   "Open your program inside Windows"};
+    return route;
+}
+
 }  // namespace longene
