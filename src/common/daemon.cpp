@@ -1,5 +1,6 @@
 #include "longene/daemon.hpp"
 
+#include "longene/host_ipc.hpp"
 #include "longene/supervisor.hpp"
 #include "longene/usb.hpp"
 
@@ -153,8 +154,15 @@ std::vector<DeviceWatcher::Event> DeviceWatcher::snapshot() const {
 
 ipc::Response daemon_handle(const ipc::Message& message,
                             const DeviceWatcher& watcher,
-                            SoftwareDongle* software_dongle) {
+                            SoftwareDongle* software_dongle,
+                            const fs::path& host_socket) {
     if (software_dongle) return software_dongle->handle(message);
+    // A supervised host owns the claimed device: it answers.
+    if (!host_socket.empty() &&
+        message.type != ipc::MessageType::Ping) {
+        if (auto forwarded = forward_ipc(host_socket, message))
+            return *forwarded;
+    }
     ipc::Response response;
     response.request_id = message.request_id;
     if (message.type == ipc::MessageType::Ping) {
@@ -264,7 +272,9 @@ std::string run_daemon(const DaemonOptions& options,
                             "package, so no driver host was started");
                 } else {
                     std::string host_error = supervisor.start(
-                        {key, {options.host_program, "serve", sys}});
+                        {key,
+                         {options.host_program, "serve", sys, "--socket",
+                          host_socket_path(key).string()}});
                     if (!host_error.empty() && log) log(host_error);
                 }
             }
@@ -303,8 +313,15 @@ std::string run_daemon(const DaemonOptions& options,
             ipc::Message message;
             size_t consumed = 0;
             if (!ipc::decode_message(frame, message, consumed)) break;
+            fs::path host_socket;
+            for (const auto& device : watcher.snapshot())
+                if (device.claimed) {
+                    host_socket = host_socket_path(
+                        DeviceWatcher::device_key(device.device));
+                    break;
+                }
             ipc::Response response = daemon_handle(
-                message, watcher, dongle ? &*dongle : nullptr);
+                message, watcher, dongle ? &*dongle : nullptr, host_socket);
             if (!write_exact(conn, ipc::encode(response))) break;
             ++answered;
         }
