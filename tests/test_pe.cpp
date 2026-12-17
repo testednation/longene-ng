@@ -22,6 +22,7 @@ void test_installer();  // from test_installer.cpp
 void test_service_shim();  // from test_service_shim.cpp
 void test_daemon();
 void test_supervisor();  // from test_supervisor.cpp
+void test_host_ipc();  // from test_host_ipc.cpp
 void test_kernel();    // from test_kernel.cpp
 
 static std::vector<uint8_t> make_pe(uint16_t machine, uint16_t magic) {
@@ -84,6 +85,7 @@ int main() {
     test_service_shim();
     test_daemon();
     test_supervisor();
+    test_host_ipc();
     test_kernel();
     std::cout << "all tests passed\n";
     return 0;
