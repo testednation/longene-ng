@@ -20,6 +20,9 @@ What works today (tested, see the test suite):
   docs/SOFTWARE_DONGLE.md)
 - Tier 3/4 readiness checks + micro-VM command planning
 - Tier 4 provisioning: plan + qcow2 creation + autounattend,
+- Tier 4 auto-routing: NeedsMicroVm plans route to the VM
+  automatically when policy/readiness/disk allow, else plain
+  blockers with exact next steps
   dry-run by default (`longenectl vm plan|create`, docs/VM.md)
 - Compatibility database (seed entries only)
 - Parser fuzzing: INF/PE/IPC survive hostile input
@@ -68,7 +71,7 @@ What still needs real hardware or deeper work:
 - Full KMDF semantics behind the bound table (queues/requests
   against real hardware)
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
-- Tier 4 auto-routing + RemoteApp presentation
+- RemoteApp presentation for Tier 4
 - RS-485 modem-line timing / isochronous streaming on real hardware
 
 By design, never: dongle emulation, licence-response synthesis,
