@@ -3,7 +3,7 @@
 A modern C/C++ Windows driver compatibility layer for Linux, focused on
 legitimately owned licence dongles and industrial hardware.
 
-**Status: 2.5.0 — Wine gaps closing.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
+**Status: 2.6.0 — Wine gaps closing.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
 (object manager, events/mutexes/semaphores, DPC queue, timers, IRQL,
 pool allocator with leak detection, MDLs) and a synthetic dongle
 work today, plus the INF parser and hash-pinned driver store
@@ -56,6 +56,7 @@ cmake --build build-asan -j && ctest --test-dir build-asan
 ```bash
 ./build/longenectl probe     # list USB devices + provisional tier
 ./build/longenectl doctor    # host capability checks
+./build/longenectl extract-installer drivers.zip  # unpack payload, never runs vendor code
 ./build/longenectl install /path/to/vendor-driver-dir   # scan INF/.sys/.cat
 ./build/longene-host inspect /path/to/vendor.sys        # PE header report
 ./build/longened --help
