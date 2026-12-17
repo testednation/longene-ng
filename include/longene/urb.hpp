@@ -17,7 +17,7 @@ namespace longene {
 enum class UrbFunction {
     ControlTransfer,
     BulkOrInterruptTransfer,
-    IsochronousTransfer,  // validated, backend support is M5
+    IsochronousTransfer,  // streaming (audio/video), packetised
     SelectConfiguration,
     SelectInterface,
     AbortPipe,
@@ -39,6 +39,12 @@ struct Urb {
     std::vector<uint8_t> buffer;  // OUT data, or sized for IN data
     uint32_t timeout_ms = 5000;
     bool short_packet_ok = true;
+    // Isochronous only: size of each packet (one per interval).
+    // Buffer must hold a whole number of packets.
+    uint32_t packet_size = 0;
+    size_t packet_count() const {
+        return packet_size ? buffer.size() / packet_size : 0;
+    }
 
     bool direction_in() const { return (endpoint & 0x80) != 0; }
 };
