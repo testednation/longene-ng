@@ -19,6 +19,7 @@ void test_tiers();     // from test_tiers.cpp
 void test_compat();    // from test_compat.cpp
 void test_software_dongle();  // from test_software_dongle.cpp
 void test_installer();  // from test_installer.cpp
+void test_extract();    // from test_extract.cpp
 void test_service_shim();  // from test_service_shim.cpp
 void test_daemon();
 void test_supervisor();  // from test_supervisor.cpp
@@ -86,6 +87,7 @@ int main() {
     test_compat();
     test_software_dongle();
     test_installer();
+    test_extract();
     test_service_shim();
     test_daemon();
     test_supervisor();
