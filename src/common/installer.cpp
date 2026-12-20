@@ -418,8 +418,9 @@ std::string unsupported_guidance(const std::string& kind) {
                "supports a layout/extract switch), then bring the "
                ".inf/.sys folder here.";
     if (kind == "NSIS installer")
-        return "This is an NSIS installer. Longene-ng cannot unpack "
-               "NSIS payloads yet and will not run the installer. Ask "
+        return "This is an NSIS installer Longene-ng could not unpack "
+               "(LZMA/bzip2 payloads are not supported yet), and it "
+               "will not run the installer. Ask "
                "the maker for the plain INF driver folder, or extract "
                "it in a disposable Windows/Wine setup and copy the "
                ".inf/.sys folder here.";
@@ -1188,6 +1189,132 @@ bool extract_msi_ole(const std::vector<uint8_t>& bytes,
     return done;
 }
 
+// ---- NSIS extraction -------------------------------------------
+// NSIS payload: firstheader (0xDEADBEEF + "NullsoftInst"), a
+// compressed header block, then data blocks (int32 size, high bit
+// = deflate-compressed). File names live in header instructions;
+// payload files are restored with sniffed extensions instead.
+// LZMA/bzip2/solid-LZMA payloads get plain guidance.
+bool inflate_unknown(const uint8_t* in, size_t in_len,
+                     std::vector<uint8_t>& out) {
+#ifdef LONGENE_HAVE_ZLIB
+    out.clear();
+    z_stream zs{};
+    zs.next_in = const_cast<Bytef*>(in);
+    zs.avail_in = static_cast<uInt>(in_len);
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return false;
+    uint8_t chunk[65536];
+    int rc = Z_OK;
+    while (rc == Z_OK) {
+        zs.next_out = chunk;
+        zs.avail_out = sizeof(chunk);
+        rc = inflate(&zs, Z_NO_FLUSH);
+        out.insert(out.end(), chunk, chunk + (sizeof(chunk) - zs.avail_out));
+        if (out.size() > (512ull << 20)) { inflateEnd(&zs); return false; }
+    }
+    inflateEnd(&zs);
+    return rc == Z_STREAM_END && !out.empty();
+#else
+    (void)in; (void)in_len; out.clear(); return false;
+#endif
+}
+
+std::string sniff_extension(const std::vector<uint8_t>& data) {
+    if (data.size() >= 2 && data[0] == 'M' && data[1] == 'Z')
+        return ".exe";
+    if (data.size() >= 4 && std::memcmp(data.data(), "PK\x03\x04", 4) == 0)
+        return ".zip";
+    if (data.size() >= 4 && std::memcmp(data.data(), "MSCF", 4) == 0)
+        return ".cab";
+    static const uint8_t kOle[4] = {0xd0, 0xcf, 0x11, 0xe0};
+    if (data.size() >= 4 && std::memcmp(data.data(), kOle, 4) == 0)
+        return ".msi";
+    std::string head(data.begin(),
+                     data.begin() + std::min<size_t>(data.size(), 4096));
+    if (contains_ci(head, "[version]") && contains_ci(head, "signature"))
+        return ".inf";
+    if (contains_ci(head, "<?xml")) return ".xml";
+    return ".bin";
+}
+
+bool parse_nsis_blocks(const uint8_t* data, size_t size,
+                       std::vector<CabFile>& files) {
+    size_t off = 0;
+    while (off + 4 <= size && files.size() < 4096) {
+        uint32_t raw = data[off] | (data[off + 1] << 8) |
+                       (data[off + 2] << 16) |
+                       (static_cast<uint32_t>(data[off + 3]) << 24);
+        bool compressed = (raw & 0x80000000u) != 0;
+        uint32_t block = raw & 0x7fffffffu;
+        off += 4;
+        if (block == 0 || off + block > size) break;
+        std::vector<uint8_t> content;
+        if (compressed) {
+            if (!inflate_unknown(data + off, block, content)) break;
+        } else {
+            content.assign(data + off, data + off + block);
+        }
+        off += block;
+        if (content.empty()) continue;
+        CabFile file;
+        file.name = "payload/file" + std::to_string(files.size() + 1) +
+                    sniff_extension(content);
+        file.data = std::move(content);
+        files.push_back(std::move(file));
+    }
+    return !files.empty();
+}
+
+bool extract_nsis(const std::vector<uint8_t>& bytes,
+                  const std::string& out_dir,
+                  const ExtractOptions& options, ExtractResult& result) {
+    size_t start = std::string::npos;
+    for (size_t i = 8; i + 12 <= bytes.size(); ++i)
+        if (std::memcmp(&bytes[i], "NullsoftInst", 12) == 0 &&
+            rd32(bytes, i - 4) == 0xdeadbeefu) {
+            start = i - 8;
+            break;
+        }
+    if (start == std::string::npos) return false;
+    auto fail = [&](const std::string& why) {
+        result.supported = false;
+        result.explanation = "Nothing was extracted and nothing was "
+                             "run. " + why + " " +
+                             unsupported_guidance(result.kind);
+        return true;
+    };
+    if (start + 28 > bytes.size())
+        return fail("This NSIS header is truncated.");
+    uint32_t header_len = rd32(bytes, start + 20);
+    size_t off = start + 28;
+    if (off + 4 > bytes.size()) return fail("This NSIS header is truncated.");
+    uint32_t raw = rd32(bytes, off);
+    uint32_t header_block = raw & 0x7fffffffu;
+    off += 4;
+    if (off + header_block > bytes.size())
+        return fail("This NSIS header block is truncated.");
+    if (raw & 0x80000000u) {
+        std::vector<uint8_t> header;
+        if (!inflate_unknown(&bytes[off], header_block, header) ||
+            header.size() != header_len)
+            return fail("This NSIS installer uses LZMA/bzip2 "
+                        "compression Longene-ng cannot unpack yet.");
+    }
+    off += header_block;
+    std::vector<CabFile> files;
+    if (!parse_nsis_blocks(&bytes[off], bytes.size() - off, files)) {
+        // Solid compression: whole rest is one deflate stream of blocks.
+        std::vector<uint8_t> solid;
+        if (inflate_unknown(&bytes[off], bytes.size() - off, solid))
+            parse_nsis_blocks(solid.data(), solid.size(), files);
+    }
+    if (files.empty())
+        return fail("No NSIS payload blocks could be unpacked "
+                    "(LZMA/bzip2 payloads are not supported yet).");
+    return write_cab_files(std::move(files), "NSIS installer payload",
+                           out_dir, options, result);
+}
+
 }  // namespace
 
 ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
@@ -1204,6 +1331,7 @@ ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
     if (!parse_zip(bytes, entries, problem)) {
         if (extract_msi_ole(bytes, out_dir, options, result))
             return result;
+        if (extract_nsis(bytes, out_dir, options, result)) return result;
         if (extract_cabs(bytes, out_dir, options, result)) return result;
         result.supported = false;
         result.explanation =
