@@ -39,7 +39,8 @@ What works today (tested, see the test suite):
   (`longenectl extract-installer <file> [--out <dir>] [--force]`).
   Traversal/absolute paths, symlinks, duplicates and oversized
   archives are refused; existing files are never overwritten without
-  --force. NSIS / Inno / InstallShield / LZX payloads are detected
+  --force. NSIS payloads unpack (deflate/stored, sniffed names);
+  Inno / InstallShield / LZX / LZMA payloads are detected
   and answered with plain-language guidance, not extracted.
   Reports the INF package folders found and the exact
   `longenectl install <folder>` next step
