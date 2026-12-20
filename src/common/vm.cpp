@@ -175,4 +175,40 @@ AutoRoute plan_auto_route(const DeviceInfo& device,
     return route;
 }
 
+
+RemoteAppPlan plan_remoteapp(const std::string& program_path,
+                             const std::string& host, int port,
+                             const std::string& user) {
+    RemoteAppPlan plan;
+    if (program_path.empty() ||
+        program_path.find(".exe") == std::string::npos) {
+        plan.problem =
+            "Give the Windows program to present, for example "
+            "'C:\\Program Files\\Vendor\\app.exe' inside the VM.";
+        return plan;
+    }
+    if (port <= 0 || port > 65535) {
+        plan.problem = "That port number is not usable.";
+        return plan;
+    }
+    std::string server = host + ":" + std::to_string(port);
+    plan.command = {"xfreerdp", "/v:" + server, "/u:" + user,
+                    "/app:||" + program_path, "/clipboard",
+                    "/dynamic-resolution", "/cert:ignore"};
+    plan.rdp_file =
+        "full address:s:" + server + "\r\n"
+        "username:s:" + user + "\r\n"
+        "remoteapplicationmode:i:1\r\n"
+        "remoteapplicationprogram:s:||" + program_path + "\r\n"
+        "remoteapplicationname:s:Longene-ng program\r\n"
+        "redirectclipboard:i:1\r\n"
+        "dynamic resolution:i:1\r\n";
+    plan.steps = {
+        "Start the Tier 4 micro-VM (longenectl vm / auto-routing)",
+        "In Windows, allow Remote Desktop for user " + user,
+        "Run the FreeRDP command below; the program opens in its "
+        "own Linux window, dongle passed through"};
+    return plan;
+}
+
 }  // namespace longene
