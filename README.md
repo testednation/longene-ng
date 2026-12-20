@@ -83,3 +83,13 @@ be present and answer for itself, exactly as on Windows.
 | `include/`, `src/common/` | Shared C++23 library: tiers, PE parser, USB probe |
 | `headers/` | Clean-room Windows driver ABI headers |
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
+
+<!-- latest-release:start -->
+## Latest release: Longene-ng 3.3.0: NSIS extraction
+
+Released 2026-12-20. [Release notes](https://gitlab.com/ibay770/longene-ng/-/releases/v3.3.0)
+
+Downloads:
+- [longene-ng-3.3.0.tar.gz](https://gitlab.com/-/project/90411621/uploads/8cd6fb68139e4aa1334aac005915f21f/longene-ng-3.3.0.tar.gz)
+
+<!-- latest-release:end -->
