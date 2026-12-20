@@ -267,6 +267,39 @@ void test_extract() {
                   << rm.extracted_files.size() << " files, driver folder "
                   << rm.driver_package_dirs[0] << ")\n";
     }
+
+    // Synthetic NSIS: firstheader + stored header + payload blocks.
+    {
+        std::vector<uint8_t> nsis = {'M', 'Z'};
+        nsis.resize(64, 0);
+        auto put32 = [&](uint32_t v) {
+            for (int i = 0; i < 4; ++i) nsis.push_back(v >> (8 * i));
+        };
+        put32(0);            // flags
+        put32(0xdeadbeefu);  // signature
+        const char* magic = "NullsoftInst";
+        nsis.insert(nsis.end(), magic, magic + 12);
+        put32(16);  // header length
+        put32(0);   // all following data
+        put32(16);  // stored header block
+        nsis.insert(nsis.end(), 16, 0);
+        std::string inf = "[Version]\nSignature=\"$WINDOWS NT$\"\n"
+                          "[Manufacturer]\n%M%=Models\n";
+        put32(static_cast<uint32_t>(inf.size()));
+        nsis.insert(nsis.end(), inf.begin(), inf.end());
+        std::vector<uint8_t> sys = {'M', 'Z', 1, 2, 3, 4};
+        put32(static_cast<uint32_t>(sys.size()));
+        nsis.insert(nsis.end(), sys.begin(), sys.end());
+        auto rn = extract_installer(nsis, "setup.exe",
+                                    (base / "outnsis").string());
+        assert(rn.ok);
+        assert(rn.extracted_files.size() == 2);
+        bool saw_inf = false;
+        for (const auto& name : rn.extracted_files)
+            if (name.ends_with(".inf")) saw_inf = true;
+        assert(saw_inf);
+        assert(!rn.driver_package_dirs.empty());
+    }
     fs::remove_all(base);
     std::cout << "extract: ok\n";
 }
