@@ -56,4 +56,20 @@ AutoRoute plan_auto_route(const DeviceInfo& device,
                           const std::filesystem::path& vm_disk,
                           int memory_mb = 4096, int cpus = 2);
 
+
+// RemoteApp presentation: run one program from the Tier 4 VM in
+// its own Linux window via FreeRDP, instead of a full desktop.
+// Pure plan: exact command + .rdp file + plain steps.
+struct RemoteAppPlan {
+    std::vector<std::string> command;  // xfreerdp argv
+    std::string rdp_file;              // .rdp contents
+    std::vector<std::string> steps;
+    std::string problem;  // "" if usable
+};
+
+RemoteAppPlan plan_remoteapp(const std::string& program_path,
+                             const std::string& host = "127.0.0.1",
+                             int port = 3389,
+                             const std::string& user = "Longene");
+
 }  // namespace longene
