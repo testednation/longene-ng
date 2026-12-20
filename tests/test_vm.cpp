@@ -76,6 +76,21 @@ void test_vm() {
         assert(!plan_auto_route(device, native, true, ready, disk)
                     .route_to_vm);
     }
+
+    // RemoteApp presentation plan.
+    {
+        auto app = plan_remoteapp("C:\\Vendor\\app.exe");
+        assert(app.problem.empty());
+        bool saw_app = false;
+        for (auto& arg : app.command)
+            if (arg.find("/app:||") == 0) saw_app = true;
+        assert(saw_app);
+        assert(app.rdp_file.find("remoteapplicationmode:i:1") !=
+               std::string::npos);
+        assert(!plan_remoteapp("").problem.empty());
+        assert(!plan_remoteapp("C:\\x.exe", "127.0.0.1", 99999)
+                    .problem.empty());
+    }
     fs::remove_all(root);
     std::cout << "vm: ok\n";
 }
