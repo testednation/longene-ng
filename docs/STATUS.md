@@ -40,7 +40,8 @@ What works today (tested, see the test suite):
   Traversal/absolute paths, symlinks, duplicates and oversized
   archives are refused; existing files are never overwritten without
   --force. NSIS payloads unpack (deflate/stored, sniffed names);
-  Inno / InstallShield / LZX / LZMA payloads are detected
+  Inno zlib payloads unpack (sniffed names);
+  InstallShield / LZX / LZMA payloads are detected
   and answered with plain-language guidance, not extracted.
   Reports the INF package folders found and the exact
   `longenectl install <folder>` next step
@@ -72,7 +73,7 @@ What still needs real hardware or deeper work:
 - Full KMDF semantics behind the bound table (queues/requests
   against real hardware)
 - Tier 3 VFIO data path + `longene.ko` IRQ/DMA (skeleton exists)
-- RemoteApp presentation for Tier 4
+- RemoteApp presentation plan (FreeRDP command + .rdp file)
 - RS-485 modem-line timing / isochronous streaming on real hardware
 
 By design, never: dongle emulation, licence-response synthesis,
