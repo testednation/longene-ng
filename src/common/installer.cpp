@@ -425,8 +425,9 @@ std::string unsupported_guidance(const std::string& kind) {
                "it in a disposable Windows/Wine setup and copy the "
                ".inf/.sys folder here.";
     if (kind == "Inno Setup installer")
-        return "This is an Inno Setup installer. Longene-ng cannot "
-               "unpack Inno payloads yet and will not run the "
+        return "This is an Inno Setup installer Longene-ng could not "
+               "unpack (LZMA payloads are not supported yet), and it "
+               "will not run the "
                "installer. The 'innoextract' tool can unpack many Inno "
                "installers without running them; or ask the maker for "
                "the plain INF driver folder.";
@@ -1315,6 +1316,48 @@ bool extract_nsis(const std::vector<uint8_t>& bytes,
                            out_dir, options, result);
 }
 
+// ---- Inno Setup extraction -------------------------------------
+// Inno payloads are compressed blocks (zlib or LZMA) after the
+// setup header. Without running vendor code, scan for zlib
+// streams, inflate each candidate, and keep real payloads with
+// sniffed extensions. LZMA payloads get plain guidance.
+bool extract_inno(const std::vector<uint8_t>& bytes,
+                  const std::string& out_dir,
+                  const ExtractOptions& options, ExtractResult& result) {
+    std::string all(bytes.begin(), bytes.end());
+    if (!contains_ci(all, "Inno Setup")) return false;
+    std::vector<CabFile> files;
+    for (size_t i = 0; i + 2 < bytes.size() && files.size() < 512; ++i) {
+        // zlib header: CMF 0x78, FLG check bits valid.
+        if (bytes[i] != 0x78) continue;
+        uint16_t header = (bytes[i] << 8) | bytes[i + 1];
+        if (header % 31 != 0) continue;
+        std::vector<uint8_t> content;
+        // Raw deflate starts after the 2-byte zlib header.
+        if (!inflate_unknown(&bytes[i + 2], bytes.size() - i - 2,
+                             content))
+            continue;
+        if (content.size() < 16) continue;
+        CabFile file;
+        file.name = "payload/file" + std::to_string(files.size() + 1) +
+                    sniff_extension(content);
+        file.data = std::move(content);
+        files.push_back(std::move(file));
+        i += 64;  // skip past this stream's start
+    }
+    if (files.empty()) {
+        result.supported = false;
+        result.explanation =
+            "Nothing was extracted and nothing was run. This Inno "
+            "Setup installer uses LZMA compression Longene-ng "
+            "cannot unpack yet. " +
+            unsupported_guidance(result.kind);
+        return true;
+    }
+    return write_cab_files(std::move(files), "Inno Setup payload",
+                           out_dir, options, result);
+}
+
 }  // namespace
 
 ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
@@ -1332,6 +1375,7 @@ ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
         if (extract_msi_ole(bytes, out_dir, options, result))
             return result;
         if (extract_nsis(bytes, out_dir, options, result)) return result;
+        if (extract_inno(bytes, out_dir, options, result)) return result;
         if (extract_cabs(bytes, out_dir, options, result)) return result;
         result.supported = false;
         result.explanation =
