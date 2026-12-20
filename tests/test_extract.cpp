@@ -300,6 +300,39 @@ void test_extract() {
         assert(saw_inf);
         assert(!rn.driver_package_dirs.empty());
     }
+
+    // Synthetic Inno: marker + zlib stored-block INF payload.
+    {
+        std::string inf = "[Version]\nSignature=\"$WINDOWS NT$\"\n"
+                          "[Manufacturer]\n%M%=Models\n";
+        std::vector<uint8_t> inno = {'M', 'Z'};
+        std::string marker = "Inno Setup Setup Data";
+        inno.insert(inno.end(), marker.begin(), marker.end());
+        inno.push_back(0x78);
+        inno.push_back(0x01);
+        inno.push_back(0x01);  // stored, final block
+        uint16_t len = static_cast<uint16_t>(inf.size());
+        inno.push_back(len & 0xff);
+        inno.push_back(len >> 8);
+        uint16_t nlen = ~len;
+        inno.push_back(nlen & 0xff);
+        inno.push_back(nlen >> 8);
+        inno.insert(inno.end(), inf.begin(), inf.end());
+        uint32_t a = 1, b = 0;
+        for (unsigned char c : inf) {
+            a = (a + c) % 65521;
+            b = (b + a) % 65521;
+        }
+        uint32_t adler = (b << 16) | a;
+        for (int i = 3; i >= 0; --i) inno.push_back(adler >> (8 * i));
+        auto ri = extract_installer(inno, "setup.exe",
+                                    (base / "outinno").string());
+        assert(ri.ok);
+        bool saw_inf = false;
+        for (const auto& name : ri.extracted_files)
+            if (name.ends_with(".inf")) saw_inf = true;
+        assert(saw_inf);
+    }
     fs::remove_all(base);
     std::cout << "extract: ok\n";
 }
