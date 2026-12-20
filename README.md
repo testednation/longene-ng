@@ -3,7 +3,7 @@
 A modern C/C++ Windows driver compatibility layer for Linux, focused on
 legitimately owned licence dongles and industrial hardware.
 
-**Status: 3.3.0 — Wine gaps closing.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
+**Status: 3.4.0 — Wine gaps closing.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
 (object manager, events/mutexes/semaphores, DPC queue, timers, IRQL,
 pool allocator with leak detection, MDLs) and a synthetic dongle
 work today, plus the INF parser and hash-pinned driver store
@@ -83,13 +83,3 @@ be present and answer for itself, exactly as on Windows.
 | `include/`, `src/common/` | Shared C++23 library: tiers, PE parser, USB probe |
 | `headers/` | Clean-room Windows driver ABI headers |
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
-
-<!-- latest-release:start -->
-## Latest release: Longene-ng 3.3.0: NSIS extraction
-
-Released 2026-12-20. [Release notes](https://gitlab.com/ibay770/longene-ng/-/releases/v3.3.0)
-
-Downloads:
-- [longene-ng-3.3.0.tar.gz](https://gitlab.com/-/project/90411621/uploads/8cd6fb68139e4aa1334aac005915f21f/longene-ng-3.3.0.tar.gz)
-
-<!-- latest-release:end -->
