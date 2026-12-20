@@ -83,3 +83,13 @@ be present and answer for itself, exactly as on Windows.
 | `include/`, `src/common/` | Shared C++23 library: tiers, PE parser, USB probe |
 | `headers/` | Clean-room Windows driver ABI headers |
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
+
+<!-- latest-release:start -->
+## Latest release: Longene-ng 3.4.0: RemoteApp + Inno extraction
+
+Released 2026-12-20. [Release notes](https://gitlab.com/ibay770/longene-ng/-/releases/v3.4.0)
+
+Downloads:
+- [longene-ng-3.4.0.tar.gz](https://gitlab.com/-/project/90411621/uploads/3fef0a03639093ee01abcf50bddbb98b/longene-ng-3.4.0.tar.gz)
+
+<!-- latest-release:end -->
