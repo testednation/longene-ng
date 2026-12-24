@@ -12,6 +12,7 @@
 #include "longene/software_dongle.hpp"
 #include "longene/synthetic.hpp"
 #include "../../wine-client/device_client.h"
+#include "longene/gui.hpp"
 #include "longene/usb.hpp"
 #include "longene/pe.hpp"
 #include "longene/version.hpp"
@@ -38,8 +39,9 @@ using namespace longene;
 static void usage() {
     std::cout
         << "Longene-ng " << kVersion << " -- run Windows dongle/industrial software on Linux\n"
-        << "\nNew here? Just run:  longenectl start\n"
+        << "\nNew here? Just run:  longenectl gui   (or: longenectl start)\n"
         << "\nEveryday commands:\n"
+        << "  longenectl gui      open the 1-click beginner graphical interface\n"
         << "  longenectl start    friendly setup check + what to do next\n"
         << "  longenectl demo     see a pretend dongle work, step by step (no hardware needed)\n"
         << "  longenectl software-dongle  plug in the pretend dongle for real programs to talk to\n"
@@ -703,6 +705,17 @@ int main(int argc, char** argv) {
     if (cmd == "--help" || cmd == "-h") { usage(); return 0; }
     if (cmd == "--version") { std::cout << "longenectl " << kVersion << "\n"; return 0; }
     if (cmd == "start" || cmd == "setup") return cmd_start();
+    if (cmd == "gui" || cmd == "ui") {
+        GuiOptions opts;
+        for (int i = 2; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--port" && i + 1 < argc)
+                opts.port = static_cast<uint16_t>(std::stoi(argv[++i]));
+            else if (arg == "--no-browser")
+                opts.open_browser = false;
+        }
+        return run_gui_server(opts);
+    }
     if (cmd == "demo") return cmd_demo();
     if (cmd == "software-dongle") return cmd_software_dongle(argc, argv);
     if (cmd == "probe") return cmd_probe();

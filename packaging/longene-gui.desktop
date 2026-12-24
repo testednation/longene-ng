@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Longene-ng
+GenericName=Windows Dongle & Hardware Launcher
+Comment=1-click helper to run Windows dongle and hardware apps on Linux
+Exec=longenectl gui
+Icon=longene-ng
+Terminal=false
+Categories=Utility;System;
+Keywords=dongle;usb;wine;windows;license;hardware;
+StartupNotify=true

@@ -4,22 +4,23 @@ Longene-ng lets you run Windows dongle-protected and industrial-hardware applica
 
 ---
 
-## 1. Install
+## 1. Install & Open the 1-Click GUI (Easiest Way)
 
-### Option A — Debian / Ubuntu (64-bit `.deb`)
+### Option A — Debian / Ubuntu (64-bit `.deb`, adds Start Menu icon)
 ```bash
-sudo apt install ./longene-ng-v3.8.0-linux-x86_64.deb
+sudo apt install ./longene-ng-v3.9.0-linux-x86_64.deb
 ```
+Then click **Longene-ng** in your Applications Menu (or run `longenectl gui`) to open the 1-click graphical interface — no terminal commands required!
 
 ### Option B — Portable Tarball (64-bit `x86_64` or 32-bit `i386`)
 ```bash
 # 64-bit Linux:
-tar -xzf longene-ng-v3.8.0-linux-x86_64.tar.gz
-cd longene-ng-3.8.0
+tar -xzf longene-ng-v3.9.0-linux-x86_64.tar.gz
+cd longene-ng-3.9.0 && ./longenectl gui
 
 # Or 32-bit Linux (i386):
-tar -xzf longene-ng-v3.8.0-linux-i386.tar.gz
-cd longene-ng-3.8.0
+tar -xzf longene-ng-v3.9.0-linux-i386.tar.gz
+cd longene-ng-3.9.0-i386 && ./longenectl gui
 ```
 
 ### Option C — Build From Source
