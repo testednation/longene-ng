@@ -3,10 +3,10 @@
 A modern C/C++ Windows driver compatibility layer for Linux, focused on
 legitimately owned licence dongles and industrial hardware.
 
-**Status: 3.9.0 — 1-Click Beginner GUI + Desktop Launcher + Native 32/64-bit.** See docs/HOW_TO_USE.md, docs/WINE_GAPS.md, and docs/STATUS.md. Includes a built-in zero-dependency 1-click GUI (`longenectl gui` + Applications Menu desktop shortcut), native 64-bit (`x86_64`) and 32-bit (`i386`) Linux builds, 64-bit & 32-bit Wine/WinUSB/HID client shims, 100+ Windows x64 `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims (proven on 8 signed commercial `.sys` drivers across MARX, KEYLOK, Guardant, WIBU WibuKey, and Thales Sentinel LDK), persistent TCP `service-shim` (proven with WIBU CodeMeter 9.10b, Guardant Control Center 4.6.0, WibuKey WkSvLin 6.70, and MARX CBIOS Server), Tier 3 VFIO data path, and Tier 4 RemoteApp `.rdp` generator.
+**Status: 3.10.0 — Inline 1-Click Wine Installer + Beginner GUI + Native 32/64-bit.** See docs/HOW_TO_USE.md, docs/WINE_GAPS.md, and docs/STATUS.md. Includes a built-in zero-dependency 1-click GUI (`longenectl gui` + Applications Menu desktop shortcut) with **inline Wine download/install** (via system package manager OR passwordless portable Wine into `~/.local/share/longene-ng/wine/`), native 64-bit (`x86_64`) and 32-bit (`i386`) Linux builds, 64-bit & 32-bit Wine/WinUSB/HID client shims, 100+ Windows x64 `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims (proven on 8 signed commercial `.sys` drivers across MARX, KEYLOK, Guardant, WIBU WibuKey, and Thales Sentinel LDK), persistent TCP `service-shim` (proven with WIBU CodeMeter 9.10b, Guardant Control Center 4.6.0, WibuKey WkSvLin 6.70, and MARX CBIOS Server), Tier 3 VFIO data path, and Tier 4 RemoteApp `.rdp` generator.
 
 ![Longene-ng 1-Click Beginner GUI](screenshots/gui-home.png)
-*Built-in 1-click beginner GUI (`longenectl gui`) — toggle the practice software dongle, bridge live licence services, drag-and-drop vendor installers safely, and open Windows apps with no terminal commands.*
+*Built-in 1-click beginner GUI (`longenectl gui`) — install Wine inline if missing, toggle the practice software dongle, bridge live licence services, drag-and-drop vendor installers safely, and open Windows apps with no terminal commands.*
 
 ## New here? Start here
 
@@ -15,9 +15,10 @@ program, and have it just work -- beginners included.** No manual, no
 error codes without plain-language explanations, no wrong way to start.
 
 ```bash
-./build/longenectl gui    # open the 1-click beginner graphical interface
-./build/longenectl start  # friendly terminal setup check
-./build/longenectl demo   # pretend dongle, step by step, no hardware needed
+./build/longenectl gui           # open the 1-click beginner graphical interface
+./build/longenectl install-wine  # install Wine inline (or add --portable for no password)
+./build/longenectl start         # friendly terminal setup check
+./build/longenectl demo          # pretend dongle, step by step, no hardware needed
 ```
 
 - **How to Use Guide**: [`docs/HOW_TO_USE.md`](docs/HOW_TO_USE.md)
@@ -83,14 +84,14 @@ be present and answer for itself, exactly as on Windows.
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest release: Longene-ng 3.9.0: 1-Click Beginner GUI + Desktop Launcher + Native 32/64-bit
+## Latest release: Longene-ng 3.10.0: Inline 1-Click Wine Installer + Beginner GUI + Native 32/64-bit
 
-Released 2026-12-24. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v3.9.0)
+Released 2026-12-24. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v3.10.0)
 
 Downloads:
-- [longene-ng-v3.9.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.9.0/longene-ng-v3.9.0-linux-x86_64.tar.gz)
-- [longene-ng-v3.9.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v3.9.0/longene-ng-v3.9.0-linux-x86_64.deb)
-- [longene-ng-v3.9.0-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.9.0/longene-ng-v3.9.0-linux-i386.tar.gz)
-- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v3.9.0/SHA256SUMS.txt)
+- [longene-ng-v3.10.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.10.0/longene-ng-v3.10.0-linux-x86_64.tar.gz)
+- [longene-ng-v3.10.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v3.10.0/longene-ng-v3.10.0-linux-x86_64.deb)
+- [longene-ng-v3.10.0-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.10.0/longene-ng-v3.10.0-linux-i386.tar.gz)
+- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v3.10.0/SHA256SUMS.txt)
 
 <!-- latest-release:end -->

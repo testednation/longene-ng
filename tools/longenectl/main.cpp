@@ -16,6 +16,7 @@
 #include "longene/usb.hpp"
 #include "longene/pe.hpp"
 #include "longene/version.hpp"
+#include "longene/wine_installer.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -43,6 +44,7 @@ static void usage() {
         << "\nEveryday commands:\n"
         << "  longenectl gui      open the 1-click beginner graphical interface\n"
         << "  longenectl start    friendly setup check + what to do next\n"
+        << "  longenectl install-wine [--portable] [--dry-run]  download/install Wine inline\n"
         << "  longenectl demo     see a pretend dongle work, step by step (no hardware needed)\n"
         << "  longenectl software-dongle  plug in the pretend dongle for real programs to talk to\n"
         << "  longenectl probe    list plugged-in USB devices in plain language\n"
@@ -173,10 +175,12 @@ static int cmd_doctor() {
     auto line = [](const char* name, bool ok, const char* hint) {
         std::printf("  [%s] %-28s %s\n", ok ? "ok" : "--", name, ok ? "" : hint);
     };
+    std::string wine_bin = find_wine_binary();
     std::cout << "longenectl doctor (" << kVersion << ")\n";
     line("USB sysfs", exists("/sys/bus/usb/devices"), "no USB bus visible");
     line("usbfs nodes", exists("/dev/bus/usb"), "Tier 2 USB backends need /dev/bus/usb");
-    line("Wine", on_path("wine"), "install Wine to run applications");
+    line("Wine", !wine_bin.empty(),
+         "run 'longenectl install-wine' (or '--portable' with no password)");
     line("KVM", exists("/dev/kvm"), "Tier 4 micro-VM needs /dev/kvm");
     line("VFIO", exists("/dev/vfio/vfio"), "Tier 3 PCI/DMA needs VFIO + IOMMU");
     line("IOMMU groups", exists("/sys/kernel/iommu_groups"),
@@ -190,6 +194,53 @@ static int cmd_doctor() {
               << "\nReady for: probe/plan/install/drivers, hosted drivers in the\n"
                  "sandbox, WinUSB/HID/serial shims. See docs/WINE_GAPS.md.\n";
     return 0;
+}
+
+static int cmd_install_wine(int argc, char** argv) {
+    bool prefer_portable = false;
+    bool force_system = false;
+    bool dry_run = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--portable") prefer_portable = true;
+        else if (arg == "--system") force_system = true;
+        else if (arg == "--dry-run") dry_run = true;
+        else {
+            std::cout << "Usage: longenectl install-wine [--portable] [--system] [--dry-run]\n"
+                      << "  --portable   download a self-contained portable Wine build (no password needed)\n"
+                      << "  --system     install via your Linux package manager (apt/dnf/pacman/zypper)\n"
+                      << "  --dry-run    show what would be installed without downloading anything\n";
+            return arg == "--help" || arg == "-h" ? 0 : 2;
+        }
+    }
+    auto plan = detect_wine_install_plan();
+    if (dry_run) {
+        std::cout << "Wine install plan:\n"
+                  << "  currently installed: " << (plan.wine_installed ? "yes (" + plan.wine_path + ")" : "no") << "\n"
+                  << "  package manager:     " << (plan.distro_manager.empty() ? "(none detected)" : plan.distro_manager) << "\n";
+        if (!plan.system_cmd.empty()) {
+            std::cout << "  system command:      ";
+            for (const auto& a : plan.system_cmd) std::cout << a << " ";
+            std::cout << "\n";
+        }
+        std::cout << "  portable build URL:  " << plan.portable_url << "\n"
+                  << "  portable directory:  " << plan.portable_dir.string() << "\n"
+                  << "  summary:             " << plan.summary << "\n";
+        return 0;
+    }
+    auto on_log = [](const std::string& line) {
+        std::cout << "  " << line << "\n" << std::flush;
+    };
+    WineInstallResult res;
+    if (prefer_portable) {
+        res = install_wine_portable(plan, on_log);
+    } else if (force_system) {
+        res = install_wine_system(plan, on_log);
+    } else {
+        res = install_wine_auto(false, on_log);
+    }
+    std::cout << res.message << "\n";
+    return res.ok ? 0 : 1;
 }
 
 
@@ -466,13 +517,14 @@ static int cmd_service_shim(int argc, char** argv) {
         for (;;) ::pause();
     }
     if (mode == "--run-wine" && argc >= 4) {
-        if (!on_path("wine")) {
-            std::cout << "Wine is not installed; install Wine to supervise a Windows licence service.\n";
+        std::string wine_bin = find_wine_binary();
+        if (wine_bin.empty()) {
+            std::cout << "Wine is not installed; run 'longenectl install-wine' (or '--portable') first.\n";
             return 1;
         }
         std::string exe = argv[3];
         uint16_t probe_port = 0;
-        std::vector<std::string> cmd = {"wine", exe};
+        std::vector<std::string> cmd = {wine_bin, exe};
         for (int i = 4; i < argc; ++i) {
             if (std::string(argv[i]) == "--port" && i + 1 < argc) {
                 probe_port = static_cast<uint16_t>(std::stoi(argv[++i]));
@@ -716,6 +768,7 @@ int main(int argc, char** argv) {
         }
         return run_gui_server(opts);
     }
+    if (cmd == "install-wine") return cmd_install_wine(argc, argv);
     if (cmd == "demo") return cmd_demo();
     if (cmd == "software-dongle") return cmd_software_dongle(argc, argv);
     if (cmd == "probe") return cmd_probe();
@@ -739,12 +792,29 @@ int main(int argc, char** argv) {
             std::cout << "Usage: longenectl run <program.exe> [args...]\n";
             return 2;
         }
-        if (!on_path("wine")) {
-            std::cout << "Wine is not installed, so Windows programs cannot run yet.\n"
-                      << "Install it with your package manager (for example:\n"
-                      << "  sudo apt install wine   or   sudo dnf install wine)\n"
-                      << "then try again. Device/driver commands work without Wine.\n";
-            return 1;
+        std::string wine_bin = find_wine_binary();
+        if (wine_bin.empty()) {
+            if (::isatty(STDIN_FILENO)) {
+                std::cout << "Wine is not installed yet. Download/install Wine right now? [Y/n] "
+                          << std::flush;
+                std::string ans;
+                std::getline(std::cin, ans);
+                if (ans.empty() || ans[0] == 'y' || ans[0] == 'Y') {
+                    auto res = install_wine_auto(false, [](const std::string& line) {
+                        std::cout << "  " << line << "\n" << std::flush;
+                    });
+                    std::cout << res.message << "\n";
+                    if (res.ok) wine_bin = res.wine_path;
+                }
+            }
+            if (wine_bin.empty()) {
+                std::cout << "Wine is not installed, so Windows programs cannot run yet.\n"
+                          << "Install it inline with:\n"
+                          << "  longenectl install-wine              (uses your package manager or portable fallback)\n"
+                          << "  longenectl install-wine --portable   (downloads portable Wine, no password needed)\n"
+                          << "or click 'Install Wine Now' inside 'longenectl gui'.\n";
+                return 1;
+            }
         }
         std::cout << "Device plan before launch:\n";
         cmd_plan();
@@ -870,7 +940,7 @@ int main(int argc, char** argv) {
         std::string command = "LONGENE_BROKER_SOCKET=" + quote(broker_sock.string());
         if (tcp_port > 0)
             command += " LONGENE_BROKER_TCP=127.0.0.1:" + std::to_string(tcp_port);
-        command += " wine";
+        command += " " + quote(wine_bin);
         if (have_shim && tcp_port > 0) {
             command += " " + quote(launcher_path.string()) + " " +
                        quote(dll_path.string());

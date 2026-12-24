@@ -11,6 +11,7 @@
 #include "longene/tiers.hpp"
 #include "longene/usb.hpp"
 #include "longene/version.hpp"
+#include "longene/wine_installer.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -518,8 +519,47 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   .feedback.show { display: block; }
   .feedback.err { background: var(--err-soft); color: var(--err); border-color: #f5c2c2; }
   .feedback.ok { background: var(--ok-soft); color: var(--ok); border-color: #c6ebd5; }
+  .wine-banner {
+    background: var(--warn-soft);
+    border: 1px solid #f2d399;
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 18px 22px;
+    margin-bottom: 22px;
+  }
+  .wine-banner-body {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .wine-banner strong {
+    display: block;
+    font-size: 15px;
+    color: var(--ink);
+  }
+  .wine-banner p {
+    margin: 3px 0 0;
+    font-size: 13.5px;
+    color: var(--muted);
+  }
+  .wine-adv-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 11px;
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--muted);
+  }
   .adv-only { display: none; }
   body.advanced .adv-only { display: block; }
+  body.advanced .wine-adv-row.adv-only { display: flex; }
   .muted-empty {
     font-size: 13.5px;
     color: var(--muted);
@@ -569,6 +609,20 @@ const char* kGuiHtml = R"HTML(<!doctype html>
       <div class="check-item adv-only"><span class="check-badge ok" id="chk-vm">?</span><span>VM / VFIO Ready</span></div>
     </div>
     <button id="btn-refresh" class="secondary" type="button">Refresh Status</button>
+  </section>
+
+  <section id="wine-banner" class="wine-banner" style="display:none;" aria-label="Install Wine">
+    <div class="wine-banner-body">
+      <div>
+        <strong id="wine-banner-title">Windows Runner (Wine) is not installed yet</strong>
+        <p id="wine-banner-desc">Install Wine right here in one click so you can open Windows programs directly.</p>
+      </div>
+      <div class="btn-row">
+        <button id="btn-install-wine" class="primary" type="button">Install Wine Now</button>
+        <button id="btn-install-wine-portable" class="secondary" type="button">Portable (No Password)</button>
+      </div>
+    </div>
+    <div id="wine-feedback" class="feedback" style="margin-top:12px;"></div>
   </section>
 
   <main class="grid">
@@ -637,6 +691,10 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         <input id="app-path" type="text" placeholder="/home/you/Downloads/MyWindowsApp.exe" aria-label="Path to Windows program">
         <button id="btn-launch" class="primary" type="button">Open App</button>
       </div>
+      <div class="wine-adv-row adv-only">
+        <span>Wine runtime: <code id="wine-path-info">Checking...</code></span>
+        <button id="btn-portable-wine-adv" class="secondary" style="padding:6px 12px;font-size:12.5px;" type="button">Download Portable Wine</button>
+      </div>
       <div id="launch-feedback" class="feedback"></div>
     </section>
   </main>
@@ -662,6 +720,57 @@ function setBadge(el, ok) {
   el.className = 'check-badge ' + (ok ? 'ok' : 'no');
 }
 
+let winePollTimer = null;
+
+function setWineButtonsDisabled(disabled) {
+  for (const id of ['btn-install-wine', 'btn-install-wine-portable', 'btn-portable-wine-adv']) {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  }
+}
+
+async function pollWineInstall() {
+  try {
+    const st = await api('/api/wine/install-status');
+    const tail = (st.log || []).slice(-5).join('\n');
+    const text = st.message + (tail ? '\n' + tail : '');
+    if (st.installing) {
+      $('wine-banner').style.display = 'block';
+      setWineButtonsDisabled(true);
+      showFeedback($('wine-feedback'), text);
+      winePollTimer = setTimeout(pollWineInstall, 800);
+    } else {
+      winePollTimer = null;
+      setWineButtonsDisabled(false);
+      if (st.done) {
+        $('wine-banner').style.display = 'block';
+        showFeedback($('wine-feedback'), text, st.ok ? 'ok' : 'err');
+      }
+      refresh();
+    }
+  } catch (e) {
+    winePollTimer = null;
+    setWineButtonsDisabled(false);
+  }
+}
+
+async function startWineInstall(mode) {
+  $('wine-banner').style.display = 'block';
+  setWineButtonsDisabled(true);
+  showFeedback($('wine-feedback'), mode === 'portable'
+    ? 'Starting portable Wine download (no password needed)...'
+    : 'Starting inline Wine installation...');
+  try {
+    const r = await api('/api/wine/install?mode=' + encodeURIComponent(mode), { method: 'POST' });
+    showFeedback($('wine-feedback'), r.message, r.ok ? '' : 'err');
+    if (r.ok && !winePollTimer) pollWineInstall();
+    else if (!r.ok) setWineButtonsDisabled(false);
+  } catch (e) {
+    setWineButtonsDisabled(false);
+    showFeedback($('wine-feedback'), 'Could not contact local Longene-ng server.', 'err');
+  }
+}
+
 async function refresh() {
   try {
     const s = await api('/api/status');
@@ -674,10 +783,27 @@ async function refresh() {
     if (s.wine_ok) {
       chip.className = 'status-chip';
       $('overall-text').textContent = 'Ready to Use';
+    } else if (s.wine_installing) {
+      chip.className = 'status-chip warn';
+      $('overall-text').textContent = 'Installing Wine...';
     } else {
       chip.className = 'status-chip warn';
       $('overall-text').textContent = 'Install Wine to Run Apps';
     }
+
+    const wb = $('wine-banner');
+    const fbShown = $('wine-feedback').classList.contains('show');
+    if (!s.wine_ok || s.wine_installing) {
+      wb.style.display = 'block';
+      if (s.wine_summary) $('wine-banner-desc').textContent = s.wine_summary;
+    } else if (!fbShown) {
+      wb.style.display = 'none';
+    }
+    if ($('wine-path-info')) {
+      $('wine-path-info').textContent = s.wine_path || 'Not installed yet';
+    }
+    setWineButtonsDisabled(!!s.wine_installing);
+    if (s.wine_installing && !winePollTimer) pollWineInstall();
 
     const sw = $('sw-dongle');
     sw.className = 'switch' + (s.software_dongle_running ? ' on' : '');
@@ -720,6 +846,10 @@ async function refresh() {
     $('overall-text').textContent = 'Connection lost';
   }
 }
+
+$('btn-install-wine').addEventListener('click', () => startWineInstall('auto'));
+$('btn-install-wine-portable').addEventListener('click', () => startWineInstall('portable'));
+$('btn-portable-wine-adv').addEventListener('click', () => startWineInstall('portable'));
 
 $('sw-dongle').addEventListener('click', async () => {
   const r = await api('/api/software-dongle/toggle', { method: 'POST' });
@@ -821,6 +951,14 @@ struct GuiServer::State {
     fs::path dongle_socket = default_broker_socket();
     std::map<std::string, std::unique_ptr<ServiceShim>> proxies;
 
+    // Inline Wine installer background task state.
+    bool wine_installing = false;
+    bool wine_done = false;
+    bool wine_ok = false;
+    std::string wine_msg;
+    std::vector<std::string> wine_log;
+    std::thread wine_thread;
+
     void stop_dongle_locked() {
         if (!dongle_running) return;
         dongle_stop.store(true);
@@ -904,11 +1042,16 @@ struct GuiServer::State {
     }
 
     ~State() {
-        std::lock_guard<std::mutex> lk(mu);
-        stop_dongle_locked();
-        for (auto& [k, v] : proxies)
-            if (v) v->stop();
-        proxies.clear();
+        std::thread wt;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            stop_dongle_locked();
+            for (auto& [k, v] : proxies)
+                if (v) v->stop();
+            proxies.clear();
+            wt = std::move(wine_thread);
+        }
+        if (wt.joinable()) wt.join();
     }
 };
 
@@ -1038,7 +1181,8 @@ void GuiServer::handle_client(int fd) {
     }
 
     if (method == "GET" && path == "/api/status") {
-        bool wine_ok = cmd_on_path("wine");
+        auto wine_plan = detect_wine_install_plan();
+        bool wine_ok = wine_plan.wine_installed;
         bool usb_ok = path_exists("/sys/bus/usb/devices");
         bool kvm_ok = path_exists("/dev/kvm");
         bool vfio_ok = path_exists("/dev/vfio/vfio");
@@ -1048,12 +1192,14 @@ void GuiServer::handle_client(int fd) {
         auto profiles = known_service_profiles();
 
         bool dongle_on = false;
+        bool wine_installing = false;
         std::string dongle_serial = "SOFT-0001";
         std::string dongle_sock = default_broker_socket().string();
         std::map<std::string, uint16_t> active_proxies;
         {
             std::lock_guard<std::mutex> lk(state_->mu);
             dongle_on = state_->dongle_running;
+            wine_installing = state_->wine_installing;
             if (state_->dongle) dongle_serial = state_->dongle->serial();
             dongle_sock = state_->dongle_socket.string();
             for (const auto& [svc, sh] : state_->proxies)
@@ -1063,6 +1209,10 @@ void GuiServer::handle_client(int fd) {
         std::ostringstream j;
         j << "{\"version\":\"" << json_escape(kVersion) << "\","
           << "\"wine_ok\":" << (wine_ok ? "true" : "false") << ","
+          << "\"wine_path\":\"" << json_escape(wine_plan.wine_path) << "\","
+          << "\"wine_distro_manager\":\"" << json_escape(wine_plan.distro_manager) << "\","
+          << "\"wine_summary\":\"" << json_escape(wine_plan.summary) << "\","
+          << "\"wine_installing\":" << (wine_installing ? "true" : "false") << ","
           << "\"usb_ok\":" << (usb_ok ? "true" : "false") << ","
           << "\"kvm_ok\":" << (kvm_ok ? "true" : "false") << ","
           << "\"vfio_ok\":" << (vfio_ok ? "true" : "false") << ","
@@ -1104,6 +1254,100 @@ void GuiServer::handle_client(int fd) {
         }
         j << "]}";
         send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
+    if (method == "GET" && path == "/api/wine/plan") {
+        auto plan = detect_wine_install_plan();
+        std::ostringstream j;
+        j << "{\"wine_installed\":" << (plan.wine_installed ? "true" : "false") << ","
+          << "\"wine_path\":\"" << json_escape(plan.wine_path) << "\","
+          << "\"distro_manager\":\"" << json_escape(plan.distro_manager) << "\","
+          << "\"has_system_cmd\":" << (!plan.system_cmd.empty() ? "true" : "false") << ","
+          << "\"portable_url\":\"" << json_escape(plan.portable_url) << "\","
+          << "\"portable_dir\":\"" << json_escape(plan.portable_dir.string()) << "\","
+          << "\"summary\":\"" << json_escape(plan.summary) << "\"}";
+        send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
+    if (method == "GET" && path == "/api/wine/install-status") {
+        std::lock_guard<std::mutex> lk(state_->mu);
+        std::ostringstream j;
+        j << "{\"installing\":" << (state_->wine_installing ? "true" : "false") << ","
+          << "\"done\":" << (state_->wine_done ? "true" : "false") << ","
+          << "\"ok\":" << (state_->wine_ok ? "true" : "false") << ","
+          << "\"message\":\"" << json_escape(state_->wine_msg) << "\","
+          << "\"log\":[";
+        for (size_t i = 0; i < state_->wine_log.size(); ++i) {
+            if (i) j << ",";
+            j << "\"" << json_escape(state_->wine_log[i]) << "\"";
+        }
+        j << "]}";
+        send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
+    if (method == "POST" && path == "/api/wine/install") {
+        std::string mode = query_param(query, "mode");
+        if (mode.empty()) mode = "auto";
+        auto plan = detect_wine_install_plan();
+        if (mode == "dry-run") {
+            std::ostringstream j;
+            j << "{\"ok\":true,\"dry_run\":true,"
+              << "\"wine_installed\":" << (plan.wine_installed ? "true" : "false") << ","
+              << "\"distro_manager\":\"" << json_escape(plan.distro_manager) << "\","
+              << "\"portable_url\":\"" << json_escape(plan.portable_url) << "\","
+              << "\"message\":\"" << json_escape(plan.summary) << "\"}";
+            send_http(fd, 200, "OK", "application/json", j.str());
+            return;
+        }
+        std::thread old_thread;
+        {
+            std::lock_guard<std::mutex> lk(state_->mu);
+            if (state_->wine_installing) {
+                send_http(fd, 200, "OK", "application/json",
+                          "{\"ok\":true,\"installing\":true,\"message\":\"Wine installation is already in progress...\"}");
+                return;
+            }
+            old_thread = std::move(state_->wine_thread);
+            state_->wine_installing = true;
+            state_->wine_done = false;
+            state_->wine_ok = false;
+            state_->wine_log.clear();
+            state_->wine_msg = (mode == "portable")
+                                   ? "Downloading portable Wine (no password needed)..."
+                                   : "Installing Wine inline...";
+        }
+        if (old_thread.joinable()) old_thread.join();
+
+        State* st = state_.get();
+        std::thread worker([st, mode, plan]() {
+            auto on_log = [st](const std::string& line) {
+                std::lock_guard<std::mutex> lk(st->mu);
+                if (st->wine_log.size() >= 64)
+                    st->wine_log.erase(st->wine_log.begin());
+                st->wine_log.push_back(line);
+            };
+            WineInstallResult res;
+            if (mode == "portable")
+                res = install_wine_portable(plan, on_log);
+            else if (mode == "system")
+                res = install_wine_system(plan, on_log);
+            else
+                res = install_wine_auto(false, on_log);
+            std::lock_guard<std::mutex> lk(st->mu);
+            st->wine_ok = res.ok;
+            st->wine_msg = res.message;
+            st->wine_done = true;
+            st->wine_installing = false;
+        });
+        {
+            std::lock_guard<std::mutex> lk(state_->mu);
+            state_->wine_thread = std::move(worker);
+        }
+        send_http(fd, 200, "OK", "application/json",
+                  "{\"ok\":true,\"installing\":true,\"message\":\"Wine installation started. Progress will appear below.\"}");
         return;
     }
 
@@ -1260,9 +1504,9 @@ void GuiServer::handle_client(int fd) {
                       "{\"ok\":false,\"message\":\"Could not find that .exe file. Check the path and try again.\"}");
             return;
         }
-        if (!cmd_on_path("wine")) {
+        if (find_wine_binary().empty()) {
             send_http(fd, 200, "OK", "application/json",
-                      "{\"ok\":false,\"message\":\"Wine is not installed yet. Install it with: sudo apt install wine\"}");
+                      "{\"ok\":false,\"message\":\"Wine is not installed yet. Click 'Install Wine Now' (or 'Portable (No Password)') at the top of this page.\"}");
             return;
         }
         std::error_code ec;

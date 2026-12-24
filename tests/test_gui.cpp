@@ -58,6 +58,17 @@ void test_gui() {
     std::string toggle_off = http_request(server.port(), "POST", "/api/software-dongle/toggle");
     assert(toggle_off.find("\"running\":false") != std::string::npos);
 
+    std::string wplan = http_request(server.port(), "GET", "/api/wine/plan");
+    assert(wplan.find("200 OK") != std::string::npos);
+    assert(wplan.find("\"portable_url\":\"https://") != std::string::npos);
+
+    std::string wdry = http_request(server.port(), "POST", "/api/wine/install?mode=dry-run");
+    assert(wdry.find("\"ok\":true") != std::string::npos);
+    assert(wdry.find("\"dry_run\":true") != std::string::npos);
+
+    std::string wst = http_request(server.port(), "GET", "/api/wine/install-status");
+    assert(wst.find("\"installing\":false") != std::string::npos);
+
     server.stop();
     assert(!server.running());
     std::cout << "gui: ok\n";

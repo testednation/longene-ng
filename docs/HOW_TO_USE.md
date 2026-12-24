@@ -8,19 +8,19 @@ Longene-ng lets you run Windows dongle-protected and industrial-hardware applica
 
 ### Option A — Debian / Ubuntu (64-bit `.deb`, adds Start Menu icon)
 ```bash
-sudo apt install ./longene-ng-v3.9.0-linux-x86_64.deb
+sudo apt install ./longene-ng-v3.10.0-linux-x86_64.deb
 ```
-Then click **Longene-ng** in your Applications Menu (or run `longenectl gui`) to open the 1-click graphical interface — no terminal commands required!
+Then click **Longene-ng** in your Applications Menu (or run `longenectl gui`) to open the 1-click graphical interface — no terminal commands required! If Wine is not installed yet, click **Install Wine Now** (or **Portable (No Password)**) right inside the GUI banner.
 
 ### Option B — Portable Tarball (64-bit `x86_64` or 32-bit `i386`)
 ```bash
 # 64-bit Linux:
-tar -xzf longene-ng-v3.9.0-linux-x86_64.tar.gz
-cd longene-ng-3.9.0 && ./longenectl gui
+tar -xzf longene-ng-v3.10.0-linux-x86_64.tar.gz
+cd longene-ng-3.10.0 && ./longenectl gui
 
 # Or 32-bit Linux (i386):
-tar -xzf longene-ng-v3.9.0-linux-i386.tar.gz
-cd longene-ng-3.9.0-i386 && ./longenectl gui
+tar -xzf longene-ng-v3.10.0-linux-i386.tar.gz
+cd longene-ng-3.10.0-i386 && ./longenectl gui
 ```
 
 ### Option C — Build From Source
@@ -35,6 +35,17 @@ cmake -S . -B build-i386 -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DZLIB_LIBRARY=/usr/lib32/libz.so -DZLIB_INCLUDE_DIR=/usr/include
 cmake --build build-i386 -j
 ```
+
+### Installing Wine Inline (If Not Already Installed)
+If Wine is missing on your system, Longene-ng can install it automatically:
+- **In the 1-click GUI (`longenectl gui`)**: an amber banner appears automatically at the top with **Install Wine Now** (uses `apt`/`dnf`/`pacman`/`zypper` via `pkexec` or falls back to portable) and **Portable (No Password)** (downloads a self-contained Wine build into `~/.local/share/longene-ng/wine/`).
+- **From the terminal**:
+```bash
+longenectl install-wine              # auto: system package manager, or portable fallback
+longenectl install-wine --portable   # self-contained download into ~/.local/share/longene-ng/wine/ (no password)
+longenectl install-wine --dry-run    # preview what would be installed without downloading
+```
+Running `longenectl run MyApp.exe` in a terminal when Wine is missing will also prompt to download/install Wine inline and continue launching your app.
 
 Check your machine readiness at any time:
 ```bash
