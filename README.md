@@ -3,17 +3,17 @@
 A modern C/C++ Windows driver compatibility layer for Linux, focused on
 legitimately owned licence dongles and industrial hardware.
 
-**Status: 3.7.0 — 32-bit WinUSB/HID + VFIO data path + 6/6 vendor drivers + software-dongle verification.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
+**Status: 3.8.0 — Native 32-bit i386 Linux build + 8 commercial drivers + 6 software-dongle runtimes + HOW_TO_USE.** See docs/HOW_TO_USE.md, docs/WINE_GAPS.md, and docs/STATUS.md. The IRP/PnP engine, kernel core
 (object manager, events/mutexes/semaphores, DPC queue, timers, IRQL,
 pool allocator with leak detection, MDLs), sandboxed `longene-host serve`,
-100+ Windows x64 `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims (proven on signed MARX,
-KEYLOK, Guardant, and WIBU WibuKey `.sys` drivers), 64-bit & 32-bit Wine client shims
+100+ Windows x64 `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims (proven on 8 signed commercial
+`.sys` drivers across MARX, KEYLOK, Guardant, WIBU WibuKey, and Thales Sentinel LDK),
+64-bit & 32-bit Linux binaries (`x86_64` & `i386`), 64-bit & 32-bit Wine client shims
 (`longene_wine{,32}.dll`, `winusb_longene{,32}.dll`, `hid_longene{,32}.dll`),
-persistent TCP `service-shim` (proven with WIBU CodeMeter 9.10b and Guardant Control
-Center 4.6.0 software-dongle runtimes), Tier 3 VFIO data path + `longenectl pci-probe`,
-Tier 4 RemoteApp `.rdp` generator (`longenectl vm rdp`), Authenticode-signed SFX ZIP +
-`SZDD` `.sy_` + PE `.rsrc`/MSI/CAB extraction, and hash-pinned driver store work today. See
-`docs/DESIGN.md` for the full design and `docs/ROADMAP.md` for milestones.
+persistent TCP `service-shim` (proven with WIBU CodeMeter 9.10b, Guardant Control
+Center 4.6.0, WibuKey WkSvLin 6.70, and MARX CBIOS Server), Tier 3 VFIO data path,
+Tier 4 RemoteApp `.rdp` generator, and Authenticode SFX ZIP / `SZDD` / MSI / CAB / PE `.rsrc`
+extraction work today.
 
 ## New here? Start here
 
@@ -27,7 +27,8 @@ error codes without plain-language explanations, no wrong way to start.
 ./build/longenectl demo   # pretend dongle, step by step, no hardware needed
 ```
 
-Plain-language guide: [`docs/BEGINNERS.md`](docs/BEGINNERS.md).
+- **How to Use Guide**: [`docs/HOW_TO_USE.md`](docs/HOW_TO_USE.md)
+- **Beginner Guide**: [`docs/BEGINNERS.md`](docs/BEGINNERS.md)
 
 ## Architecture in one paragraph
 
@@ -89,13 +90,14 @@ be present and answer for itself, exactly as on Windows.
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest release: Longene-ng 3.7.0: 32-bit WinUSB/HID + VFIO data path + software-dongle verification
+## Latest release: Longene-ng 3.8.0: Native 32-bit i386 Linux build + 8 commercial drivers + software dongles + HOW_TO_USE
 
-Released 2026-12-24. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v3.7.0)
+Released 2026-12-24. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v3.8.0)
 
 Downloads:
-- [longene-ng-v3.7.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.7.0/longene-ng-v3.7.0-linux-x86_64.tar.gz)
-- [longene-ng-v3.7.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v3.7.0/longene-ng-v3.7.0-linux-x86_64.deb)
-- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v3.7.0/SHA256SUMS.txt)
+- [longene-ng-v3.8.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.8.0/longene-ng-v3.8.0-linux-x86_64.tar.gz)
+- [longene-ng-v3.8.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v3.8.0/longene-ng-v3.8.0-linux-x86_64.deb)
+- [longene-ng-v3.8.0-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.8.0/longene-ng-v3.8.0-linux-i386.tar.gz)
+- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v3.8.0/SHA256SUMS.txt)
 
 <!-- latest-release:end -->

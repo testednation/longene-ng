@@ -124,7 +124,7 @@ int32_t submit_windows_urb(uint8_t* urb_ptr) {
         uint32_t transfer_len = 0;
         void* transfer_buf = nullptr;
         std::memcpy(&transfer_len, urb_ptr + 0x2c, 4);
-        std::memcpy(&transfer_buf, urb_ptr + 0x30, 8);
+        std::memcpy(&transfer_buf, urb_ptr + 0x30, sizeof(transfer_buf));
         // SetupPacket is at offset 0x78 on x64 _URB_CONTROL_TRANSFER
         std::memcpy(&u.setup, urb_ptr + 0x78, sizeof(UsbSetupPacket));
         if (transfer_buf && transfer_len > 0 && transfer_len <= 65536) {
@@ -149,10 +149,10 @@ int32_t submit_windows_urb(uint8_t* urb_ptr) {
         uint32_t transfer_flags = 0;
         uint32_t transfer_len = 0;
         void* transfer_buf = nullptr;
-        std::memcpy(&pipe, urb_ptr + 0x20, 8);
+        std::memcpy(&pipe, urb_ptr + 0x20, sizeof(pipe));
         std::memcpy(&transfer_flags, urb_ptr + 0x28, 4);
         std::memcpy(&transfer_len, urb_ptr + 0x2c, 4);
-        std::memcpy(&transfer_buf, urb_ptr + 0x30, 8);
+        std::memcpy(&transfer_buf, urb_ptr + 0x30, sizeof(transfer_buf));
         u.endpoint = static_cast<uint8_t>(pipe & 0xff);
         if (transfer_flags & 0x1 /* USBD_TRANSFER_DIRECTION_IN */)
             u.endpoint |= 0x80;
@@ -177,7 +177,7 @@ int32_t submit_windows_urb(uint8_t* urb_ptr) {
         func == 0x0013 /* URB_FUNCTION_SYNC_RESET_PIPE_AND_CLEAR_STALL */) {
         u.function = UrbFunction::ResetPipe;
         uintptr_t pipe = 0;
-        std::memcpy(&pipe, urb_ptr + 0x20, 8);
+        std::memcpy(&pipe, urb_ptr + 0x20, sizeof(pipe));
         u.endpoint = static_cast<uint8_t>(pipe & 0xff);
         UrbResult res = backend->submit(u);
         int32_t st = static_cast<int32_t>(res.status);
@@ -277,8 +277,17 @@ __attribute__((ms_abi)) int shim_DbgPrintEx(uint32_t, uint32_t, const char*, ...
 }
 // Safe minimal printf formatter consuming MS x64 ABI va_list (__builtin_ms_va_list),
 // avoiding UB/crashes from passing an MS-ABI va_list into SysV glibc vsprintf.
+#if defined(__x86_64__)
+using LongeneMsVaList = __builtin_ms_va_list;
+#define LONGENE_MS_VA_START(ap, last) __builtin_ms_va_start(ap, last)
+#define LONGENE_MS_VA_END(ap) __builtin_ms_va_end(ap)
+#else
+using LongeneMsVaList = __builtin_va_list;
+#define LONGENE_MS_VA_START(ap, last) __builtin_va_start(ap, last)
+#define LONGENE_MS_VA_END(ap) __builtin_va_end(ap)
+#endif
 static int ms_format_buf(char* buf, size_t cap, const char* fmt,
-                         __builtin_ms_va_list ap) {
+                         LongeneMsVaList ap) {
     if (!buf || cap == 0 || !fmt) return -1;
     size_t pos = 0;
     auto emit = [&](char c) {
@@ -369,14 +378,14 @@ static int ms_format_buf(char* buf, size_t cap, const char* fmt,
 
 __attribute__((ms_abi)) int shim_vsnprintf(char* buf, size_t size,
                                            const char* fmt,
-                                           __builtin_ms_va_list ap) {
+                                           LongeneMsVaList ap) {
     return ms_format_buf(buf, size, fmt, ap);
 }
 __attribute__((ms_abi)) int shim_sprintf(char* buf, const char* fmt, ...) {
-    __builtin_ms_va_list ap;
-    __builtin_ms_va_start(ap, fmt);
+    LongeneMsVaList ap;
+    LONGENE_MS_VA_START(ap, fmt);
     int n = ms_format_buf(buf, 4096, fmt, ap);
-    __builtin_ms_va_end(ap);
+    LONGENE_MS_VA_END(ap);
     return n;
 }
 __attribute__((ms_abi)) char* shim_itoa(int val, char* buf, int radix) {
@@ -758,18 +767,18 @@ __attribute__((ms_abi)) int32_t shim_IoCreateDevice(
     uint16_t sz = LONGENE_NT_DEVICE_OBJECT_SIZE;
     std::memcpy(dev + 0, &type, 2);
     std::memcpy(dev + 2, &sz, 2);
-    std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_DRIVER_OFFSET, &driver_object, 8);
+    std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_DRIVER_OFFSET, &driver_object, sizeof(driver_object));
     void* ext_ptr = ext_size ? (dev + LONGENE_NT_DEVICE_OBJECT_SIZE) : nullptr;
-    std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_EXTENSION_OFFSET, &ext_ptr, 8);
+    std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_EXTENSION_OFFSET, &ext_ptr, sizeof(ext_ptr));
     std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_DEVTYPE_OFFSET, &device_type, 4);
     dev[LONGENE_NT_DEVICE_OBJECT_STACKSIZE_OFFSET] = 2;
     if (driver_object) {
         auto* drv = static_cast<uint8_t*>(driver_object);
         void* prev_dev = nullptr;
-        std::memcpy(&prev_dev, drv + LONGENE_NT_DRIVER_OBJECT_DEVICE_OFFSET, 8);
-        std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_NEXT_OFFSET, &prev_dev, 8);
+        std::memcpy(&prev_dev, drv + LONGENE_NT_DRIVER_OBJECT_DEVICE_OFFSET, sizeof(prev_dev));
+        std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_NEXT_OFFSET, &prev_dev, sizeof(prev_dev));
         void* dev_ptr = dev;
-        std::memcpy(drv + LONGENE_NT_DRIVER_OBJECT_DEVICE_OFFSET, &dev_ptr, 8);
+        std::memcpy(drv + LONGENE_NT_DRIVER_OBJECT_DEVICE_OFFSET, &dev_ptr, sizeof(dev_ptr));
     }
     {
         std::lock_guard<std::mutex> lk(rt().mu);
@@ -866,7 +875,7 @@ __attribute__((ms_abi)) void* shim_IoAllocateIrp(int8_t stack_size, uint8_t) {
     irp[LONGENE_NT_IRP_STACK_COUNT_OFFSET] = count;
     irp[LONGENE_NT_IRP_CURRENT_LOC_OFFSET] = static_cast<uint8_t>(count + 1);
     uint8_t* stack_end = irp + LONGENE_NT_IRP_SIZE + count * LONGENE_NT_STACK_SIZE;
-    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &stack_end, 8);
+    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &stack_end, sizeof(stack_end));
     return irp;
 }
 __attribute__((ms_abi)) void shim_IoInitializeIrp(void* irp_ptr,
@@ -882,7 +891,7 @@ __attribute__((ms_abi)) void shim_IoInitializeIrp(void* irp_ptr,
     irp[LONGENE_NT_IRP_STACK_COUNT_OFFSET] = count;
     irp[LONGENE_NT_IRP_CURRENT_LOC_OFFSET] = static_cast<uint8_t>(count + 1);
     uint8_t* stack_end = irp + LONGENE_NT_IRP_SIZE + count * LONGENE_NT_STACK_SIZE;
-    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &stack_end, 8);
+    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &stack_end, sizeof(stack_end));
 }
 __attribute__((ms_abi)) void shim_IoFreeIrp(void* irp) {
     if (irp) shim_pool().free(irp);
@@ -894,10 +903,10 @@ __attribute__((ms_abi)) void* shim_IoBuildDeviceIoControlRequest(
     void* iosb) {
     auto* irp = static_cast<uint8_t*>(shim_IoAllocateIrp(2, 0));
     if (!irp) return nullptr;
-    std::memcpy(irp + LONGENE_NT_IRP_SYSTEM_BUFFER_OFFSET, &in_buf, 8);
-    std::memcpy(irp + LONGENE_NT_IRP_USER_BUFFER_OFFSET, &out_buf, 8);
-    std::memcpy(irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, &iosb, 8);
-    std::memcpy(irp + LONGENE_NT_IRP_USER_EVENT_OFFSET, &event, 8);
+    std::memcpy(irp + LONGENE_NT_IRP_SYSTEM_BUFFER_OFFSET, &in_buf, sizeof(in_buf));
+    std::memcpy(irp + LONGENE_NT_IRP_USER_BUFFER_OFFSET, &out_buf, sizeof(out_buf));
+    std::memcpy(irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, &iosb, sizeof(iosb));
+    std::memcpy(irp + LONGENE_NT_IRP_USER_EVENT_OFFSET, &event, sizeof(event));
     uint8_t* next_stack = irp + LONGENE_NT_IRP_SIZE + LONGENE_NT_STACK_SIZE;
     next_stack[LONGENE_NT_STACK_MAJOR_OFFSET] = internal_flag
         ? LONGENE_IRP_MJ_INTERNAL_DEVICE_CONTROL
@@ -911,8 +920,8 @@ __attribute__((ms_abi)) void* shim_IoBuildAsynchronousFsdRequest(
     uint32_t major, void*, void* buf, uint32_t len, void*, void* iosb) {
     auto* irp = static_cast<uint8_t*>(shim_IoAllocateIrp(2, 0));
     if (!irp) return nullptr;
-    std::memcpy(irp + LONGENE_NT_IRP_SYSTEM_BUFFER_OFFSET, &buf, 8);
-    std::memcpy(irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, &iosb, 8);
+    std::memcpy(irp + LONGENE_NT_IRP_SYSTEM_BUFFER_OFFSET, &buf, sizeof(buf));
+    std::memcpy(irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, &iosb, sizeof(iosb));
     uint8_t* next_stack = irp + LONGENE_NT_IRP_SIZE + LONGENE_NT_STACK_SIZE;
     next_stack[LONGENE_NT_STACK_MAJOR_OFFSET] = static_cast<uint8_t>(major);
     std::memcpy(next_stack + LONGENE_NT_STACK_OUTPUT_LENGTH_OFFSET, &len, 4);
@@ -924,8 +933,8 @@ __attribute__((ms_abi)) void shim_IofCompleteRequest(void* irp_ptr,
     auto* irp = static_cast<uint8_t*>(irp_ptr);
     void* user_iosb = nullptr;
     void* user_event = nullptr;
-    std::memcpy(&user_iosb, irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, 8);
-    std::memcpy(&user_event, irp + LONGENE_NT_IRP_USER_EVENT_OFFSET, 8);
+    std::memcpy(&user_iosb, irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, sizeof(user_iosb));
+    std::memcpy(&user_event, irp + LONGENE_NT_IRP_USER_EVENT_OFFSET, sizeof(user_event));
     if (user_iosb)
         std::memcpy(user_iosb, irp + LONGENE_NT_IRP_IO_STATUS_OFFSET, 16);
     if (user_event) shim_KeSetEvent(user_event, 0, 0);
@@ -934,11 +943,11 @@ __attribute__((ms_abi)) int32_t shim_IofCallDriver(void* device, void* irp_ptr) 
     if (!irp_ptr) return static_cast<int32_t>(NtStatus::InvalidParameter);
     auto* irp = static_cast<uint8_t*>(irp_ptr);
     uint8_t* cur_stack = nullptr;
-    std::memcpy(&cur_stack, irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, 8);
+    std::memcpy(&cur_stack, irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, sizeof(cur_stack));
     if (!cur_stack) return 0;
     // Advance stack pointer down one slot (next -> current) as real IofCallDriver does.
     uint8_t* next_stack = cur_stack - LONGENE_NT_STACK_SIZE;
-    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &next_stack, 8);
+    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &next_stack, sizeof(next_stack));
     uint8_t major = next_stack[LONGENE_NT_STACK_MAJOR_OFFSET];
     uint32_t ioctl = 0;
     std::memcpy(&ioctl, next_stack + LONGENE_NT_STACK_IOCTL_CODE_OFFSET, 4);
@@ -947,7 +956,7 @@ __attribute__((ms_abi)) int32_t shim_IofCallDriver(void* device, void* irp_ptr) 
     if (major == LONGENE_IRP_MJ_INTERNAL_DEVICE_CONTROL &&
         ioctl == LONGENE_IOCTL_INTERNAL_USB_SUBMIT_URB) {
         uint8_t* urb = nullptr;
-        std::memcpy(&urb, next_stack + 8, 8);  // Parameters.Others.Argument1
+        std::memcpy(&urb, next_stack + 8, sizeof(urb));  // Parameters.Others.Argument1
         status = submit_windows_urb(urb);
     } else if (major == LONGENE_IRP_MJ_PNP || major == LONGENE_IRP_MJ_POWER) {
         status = 0;
@@ -955,8 +964,8 @@ __attribute__((ms_abi)) int32_t shim_IofCallDriver(void* device, void* irp_ptr) 
     std::memcpy(irp + LONGENE_NT_IRP_IO_STATUS_OFFSET, &status, 4);
     void* completion = nullptr;
     void* ctx = nullptr;
-    std::memcpy(&completion, cur_stack + LONGENE_NT_STACK_COMPLETION_OFFSET, 8);
-    std::memcpy(&ctx, cur_stack + LONGENE_NT_STACK_CONTEXT_OFFSET, 8);
+    std::memcpy(&completion, cur_stack + LONGENE_NT_STACK_COMPLETION_OFFSET, sizeof(completion));
+    std::memcpy(&ctx, cur_stack + LONGENE_NT_STACK_CONTEXT_OFFSET, sizeof(ctx));
     if (completion) {
         using CompFn = __attribute__((ms_abi)) int32_t (*)(void*, void*, void*);
         reinterpret_cast<CompFn>(completion)(device, irp_ptr, ctx);
@@ -1121,7 +1130,7 @@ __attribute__((ms_abi)) void* shim_USBD_CreateConfigurationRequestEx(
     uint16_t fn = 0;  // URB_FUNCTION_SELECT_CONFIGURATION
     std::memcpy(urb + 0, &len, 2);
     std::memcpy(urb + 2, &fn, 2);
-    std::memcpy(urb + 0x18, &cfg_desc, 8);
+    std::memcpy(urb + 0x18, &cfg_desc, sizeof(cfg_desc));
     return urb;
 }
 __attribute__((ms_abi)) void* shim_USBD_CreateConfigurationRequest(
@@ -1143,7 +1152,7 @@ __attribute__((ms_abi)) int32_t shim_WdfDriverCreate(
         if (config) {
             // WDF_DRIVER_CONFIG: Size(u32)+pad at 0, EvtDriverDeviceAdd at +8.
             void* dev_add = nullptr;
-            std::memcpy(&dev_add, static_cast<uint8_t*>(config) + 8, 8);
+            std::memcpy(&dev_add, static_cast<uint8_t*>(config) + 8, sizeof(dev_add));
             if (dev_add) rt().kmdf_device_add_cb = dev_add;
         }
     }
@@ -1176,7 +1185,7 @@ __attribute__((ms_abi)) int32_t shim_WdfIoQueueCreate(
         if (config) {
             // WDF_IO_QUEUE_CONFIG (x64): EvtIoDeviceControl at offset 0x28.
             void* ioctl_cb = nullptr;
-            std::memcpy(&ioctl_cb, static_cast<uint8_t*>(config) + 0x28, 8);
+            std::memcpy(&ioctl_cb, static_cast<uint8_t*>(config) + 0x28, sizeof(ioctl_cb));
             if (ioctl_cb) rt().kmdf_ioctl_cb = ioctl_cb;
         }
         if (!rt().kmdf_driver.devices.empty())
@@ -1284,7 +1293,7 @@ __attribute__((ms_abi)) void* tbl_WdfObjectGetTypedContextWorker(
     size_t ctx_size = 256;
     if (type_info) {
         size_t s = 0;
-        std::memcpy(&s, type_info + 16, 8);
+        std::memcpy(&s, type_info + 16, sizeof(s));
         if (s > 0 && s <= 65536) ctx_size = s;
     }
     std::lock_guard<std::mutex> lk(rt().mu);
@@ -1308,10 +1317,10 @@ __attribute__((ms_abi)) int32_t shim_WdfVersionBind(void*, void*,
         // Size(0), Component(8), Version{Major(16),Minor(20),Build(24)},
         // FuncCount(28), FuncTable(32), Module(40).
         std::memcpy(&func_count, info + 28, 4);
-        std::memcpy(&func_table_slot, info + 32, 8);
+        std::memcpy(&func_table_slot, info + 32, sizeof(func_table_slot));
     } else {
         std::memcpy(&func_count, info + 32, 4);
-        std::memcpy(&func_table_slot, info + 40, 8);
+        std::memcpy(&func_table_slot, info + 40, sizeof(func_table_slot));
     }
     if (major != 1)
         return static_cast<int32_t>(NtStatus::NotSupported);
@@ -1463,13 +1472,13 @@ __attribute__((ms_abi)) void* shim_IoBuildSynchronousFsdRequest(
     uint16_t sz = LONGENE_NT_IRP_SIZE;
     std::memcpy(irp + 0, &type, 2);
     std::memcpy(irp + 2, &sz, 2);
-    std::memcpy(irp + LONGENE_NT_IRP_SYSTEM_BUFFER_OFFSET, &buffer, 8);
-    std::memcpy(irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, &io_status, 8);
+    std::memcpy(irp + LONGENE_NT_IRP_SYSTEM_BUFFER_OFFSET, &buffer, sizeof(buffer));
+    std::memcpy(irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, &io_status, sizeof(io_status));
     auto* slot = irp + LONGENE_NT_IRP_SIZE;
     slot[0] = static_cast<uint8_t>(major);
     std::memcpy(slot + 8, &length, 4);
     void* next_sp = slot;
-    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &next_sp, 8);
+    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &next_sp, sizeof(next_sp));
     irp[LONGENE_NT_IRP_STACK_COUNT_OFFSET] = 1;
     irp[LONGENE_NT_IRP_CURRENT_LOC_OFFSET] = 1;
     return irp;

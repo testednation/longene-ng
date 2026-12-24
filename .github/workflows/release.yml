@@ -23,7 +23,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake g++ clang lld llvm mingw-w64 zlib1g-dev dpkg-dev
+          sudo apt-get install -y -qq cmake g++ g++-multilib lib32z1-dev clang lld llvm mingw-w64 zlib1g-dev dpkg-dev
 
       - name: Configure, build, and test (with synthdongle.sys)
         run: |

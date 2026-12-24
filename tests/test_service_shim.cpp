@@ -32,11 +32,13 @@ static std::string tcp_roundtrip(uint16_t port, const std::string& request) {
 
 void test_service_shim() {
     auto profiles = known_service_profiles();
-    assert(profiles.size() == 6);
+    assert(profiles.size() == 8);
     assert(profiles[0].service == "hasplms" && profiles[0].tcp_port == 1947);
     assert(profiles[1].tcp_port == 22350);
     assert(profiles[2].service == "grdcontrol" && profiles[2].tcp_port == 3189);
-    assert(profiles[3].service == "wksvw32" && profiles[3].tcp_port == 22347);
+    assert(profiles[3].service == "gldsd" && profiles[3].tcp_port == 3185);
+    assert(profiles[4].service == "wksvw32" && profiles[4].tcp_port == 22347);
+    assert(profiles[5].service == "netcbios_server" && profiles[5].tcp_port == 8765);
 
     // Synthetic licence service backed by the software dongle:
     // "SERIAL" -> dongle serial, anything else -> plain error.

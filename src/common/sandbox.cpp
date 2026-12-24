@@ -119,8 +119,8 @@ SandboxResult run_driver_sandboxed(const std::filesystem::path& sys_path,
             std::memcpy(drv_buf + 0, &drv_type, 2);
             std::memcpy(drv_buf + 2, &drv_size, 2);
             std::memcpy(drv_buf + LONGENE_NT_DRIVER_OBJECT_EXTENSION_OFFSET,
-                        &ext_ptr, 8);
-            std::memcpy(ext_buf + 0, &drv_ptr, 8);
+                        &ext_ptr, sizeof(void*));
+            std::memcpy(ext_buf + 0, &drv_ptr, sizeof(void*));
             auto status = driver->call_driver_entry(
                 drv_buf,
                 u"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Longene");

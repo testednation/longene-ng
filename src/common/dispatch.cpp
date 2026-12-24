@@ -65,8 +65,8 @@ std::optional<DriverSession> DriverSession::start(
     std::memcpy(drv_bytes + 0, &drv_type, 2);
     std::memcpy(drv_bytes + 2, &drv_size, 2);
     std::memcpy(drv_bytes + LONGENE_NT_DRIVER_OBJECT_EXTENSION_OFFSET,
-                &ext_bytes, 8);
-    std::memcpy(ext_bytes + 0, &drv_bytes, 8);  // DriverExtension->DriverObject
+                &ext_bytes, sizeof(void*));
+    std::memcpy(ext_bytes + 0, &drv_bytes, sizeof(void*));  // DriverExtension->DriverObject
 
     session.object_ = drv_bytes;
     session.driver_extension_ = ext_bytes;
@@ -153,7 +153,8 @@ std::optional<DriverSession> DriverSession::start(
         uint16_t dev_size = LONGENE_NT_DEVICE_OBJECT_SIZE;
         std::memcpy(dev + 0, &dev_type, 2);
         std::memcpy(dev + 2, &dev_size, 2);
-        std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_DRIVER_OFFSET, &drv_bytes, 8);
+        std::memcpy(dev + LONGENE_NT_DEVICE_OBJECT_DRIVER_OFFSET, &drv_bytes,
+                    sizeof(void*));
         dev[LONGENE_NT_DEVICE_OBJECT_STACKSIZE_OFFSET] = 1;
         session.device_object_ = dev;
         session.owns_device_object_ = true;
