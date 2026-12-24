@@ -64,23 +64,29 @@ What works today (tested, see the test suite):
   LGPL-2.1-or-later finalised, kernel module GPL-2.0
 - Driver dispatch routing with genuine `DRIVER_OBJECT`/`DRIVER_EXTENSION`/
   `IRP`/`IO_STACK_LOCATION` layouts + `IofCallDriver` → `IUsbBackend` URB bridge;
-  synthetic `.sys` full I/O and 4 real signed commercial `.sys` drivers
-  (MARX `cbusb64_10.sys`, KEYLOK `usbkey64.Sys`, Guardant `grdusb.sys` & `grdkey.sys`)
-  proven in the seccomp sandbox (`DriverEntry` returns `0x0`)
-- Wine-side PE shim DLLs & launchers: 64-bit (`longene_wine.dll`, `longene_launcher.exe`,
+  synthetic `.sys` full I/O and 5 real signed commercial USB `.sys` drivers
+  (MARX `cbusb64_10.sys`, KEYLOK `usbkey64.Sys`, Guardant `grdusb.sys` & `grdkey.sys`,
+  WIBU `WibuKey2_64_w100.sys`) proven in the seccomp sandbox (`DriverEntry` returns `0x0`),
+  plus safe sandbox containment of legacy parallel-port `WibuKey64_w100.sys` (47/47 imports)
+- Authenticode-signed SFX ZIP + Microsoft `SZDD` `.sy_` auto-expansion in
+  `longenectl extract-installer` (proven on signed `WibuKey64.exe` → 93 extracted files)
+- Wine-side PE shim DLLs & launchers: full 64-bit (`longene_wine.dll`, `longene_launcher.exe`,
   `winusb_longene.dll`, `hid_longene.dll`) and 32-bit (`longene_wine32.dll`,
-  `longene_launcher32.exe`), auto-selected by PE bitness in `longenectl run`
+  `longene_launcher32.exe`, `winusb_longene32.dll`, `hid_longene32.dll`) suites,
+  auto-selected by PE bitness in `longenectl run`
 - Persistent multi-request TCP proxy + Wine service supervisor in `longenectl service-shim`
-  (proven with WIBU CodeMeter Runtime 9.10b + Windows `CmDust.exe`)
-- Tier 3 PCI/VFIO device probe (`longenectl pci-probe`) and Tier 4 RemoteApp `.rdp`
-  generator (`longenectl vm rdp`)
+  (proven live with WIBU CodeMeter Runtime 9.10b + `CmDust.exe` and Guardant Control
+  Center 4.6.0 `grdcontrold` + `license_wizard` + Wine client)
+- Tier 3 VFIO user-space data path (`LinuxVfioBackend` / `FakeVfioBackend`: PCI BAR/config
+  MMIO, Type1 IOMMU DMA map/unmap, eventfd IRQ delivery, device reset), `longene.ko` UAPI v2
+  (`hrtimer` wait), `longenectl pci-probe`, and Tier 4 RemoteApp `.rdp` generator (`longenectl vm rdp`)
 
 What still needs real hardware or deeper work:
 
 - Live end-to-end IOCTL/URB verification against a physical vendor USB dongle attached
-  over `/dev/bus/usb` (sandboxed `DriverEntry` and synthetic I/O are proven)
+  over `/dev/bus/usb` (sandboxed `DriverEntry`, software-dongle runtimes, and synthetic I/O are proven)
 - Full KMDF queue/request concurrency against physical hardware
-- Tier 3 VFIO DMA/IRQ data path + `longene.ko` IRQ/DMA (skeleton + PCI probe exist)
+- Live PCI/VFIO hardware validation on a VT-d/AMD-Vi host with a physical industrial card
 - RS-485 modem-line timing / isochronous streaming on real hardware
 
 By design, never: dongle emulation, licence-response synthesis,

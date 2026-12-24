@@ -1358,6 +1358,149 @@ __attribute__((ms_abi)) int32_t shim_WdfVersionBindClass(void*, void*, void*) {
 }
 __attribute__((ms_abi)) void shim_WdfVersionUnbindClass(void*, void*, void*) {}
 
+// --- Extended WDK CRT, Version, I/O, Memory, and HAL shims ---
+__attribute__((ms_abi)) size_t shim_strlen(const char* s) {
+    return s ? std::strlen(s) : 0;
+}
+__attribute__((ms_abi)) size_t shim_strnlen(const char* s, size_t max_len) {
+    if (!s) return 0;
+    size_t n = 0;
+    while (n < max_len && s[n] != '\0') ++n;
+    return n;
+}
+__attribute__((ms_abi)) char* shim_strcpy(char* dst, const char* src) {
+    if (!dst || !src) return dst;
+    return std::strcpy(dst, src);
+}
+__attribute__((ms_abi)) const char* shim_strchr(const char* s, int ch) {
+    return s ? std::strchr(s, ch) : nullptr;
+}
+__attribute__((ms_abi)) size_t shim_mbstowcs(char16_t* dst, const char* src,
+                                             size_t max_chars) {
+    if (!src) return 0;
+    size_t i = 0;
+    while (src[i] != '\0' && (!dst || i < max_chars)) {
+        if (dst) dst[i] = static_cast<unsigned char>(src[i]);
+        ++i;
+    }
+    if (dst && i < max_chars) dst[i] = 0;
+    return i;
+}
+__attribute__((ms_abi)) int32_t shim_RtlAppendUnicodeToString(
+    LONGENE_UNICODE_STRING* dst, const char16_t* src) {
+    if (!dst) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    if (!src) return 0;
+    size_t add_chars = 0;
+    while (src[add_chars] != 0) ++add_chars;
+    size_t add_bytes = add_chars * 2;
+    if (static_cast<size_t>(dst->Length) + add_bytes > dst->MaximumLength)
+        return static_cast<int32_t>(NtStatus::BufferTooSmall);
+    if (dst->Buffer && add_bytes > 0) {
+        std::memcpy(reinterpret_cast<uint8_t*>(dst->Buffer) + dst->Length, src,
+                    add_bytes);
+        dst->Length = static_cast<uint16_t>(dst->Length + add_bytes);
+        if (dst->Length + 2 <= dst->MaximumLength)
+            dst->Buffer[dst->Length / 2] = 0;
+    }
+    return 0;
+}
+__attribute__((ms_abi)) int32_t shim_RtlIntegerToUnicodeString(
+    uint32_t value, uint32_t base, LONGENE_UNICODE_STRING* dst) {
+    if (!dst || !dst->Buffer) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    if (base == 0) base = 10;
+    if (base != 2 && base != 8 && base != 10 && base != 16)
+        return static_cast<int32_t>(NtStatus::InvalidParameter);
+    char tmp[40];
+    size_t n = 0;
+    if (value == 0) {
+        tmp[n++] = '0';
+    } else {
+        static const char kDigits[] = "0123456789ABCDEF";
+        while (value > 0 && n < sizeof(tmp)) {
+            tmp[n++] = kDigits[value % base];
+            value /= base;
+        }
+    }
+    if (n * 2 > dst->MaximumLength)
+        return static_cast<int32_t>(NtStatus::BufferTooSmall);
+    for (size_t i = 0; i < n; ++i)
+        dst->Buffer[i] = static_cast<char16_t>(tmp[n - 1 - i]);
+    dst->Length = static_cast<uint16_t>(n * 2);
+    if (dst->Length + 2 <= dst->MaximumLength) dst->Buffer[n] = 0;
+    return 0;
+}
+__attribute__((ms_abi)) int32_t shim_RtlGetVersion(void* version_info) {
+    if (!version_info) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    // RTL_OSVERSIONINFOW: dwOSVersionInfoSize(+0), Major(+4), Minor(+8),
+    // BuildNumber(+12), PlatformId(+16), szCSDVersion[128](+20).
+    auto* u32 = static_cast<uint32_t*>(version_info);
+    uint32_t sz = u32[0];
+    u32[1] = 10;     // Windows 10
+    u32[2] = 0;      // Minor 0
+    u32[3] = 19045;  // Build 19045
+    u32[4] = 2;      // VER_PLATFORM_WIN32_NT
+    if (sz >= 276) std::memset(static_cast<uint8_t*>(version_info) + 20, 0, 256);
+    return 0;
+}
+__attribute__((ms_abi)) int32_t shim_IoGetDeviceProperty(
+    void* /*pdo*/, uint32_t /*prop*/, uint32_t buf_len, void* prop_buf,
+    uint32_t* result_len) {
+    const char16_t fallback[] = u"LongeneDevice";
+    uint32_t need = static_cast<uint32_t>(sizeof(fallback));
+    if (result_len) *result_len = need;
+    if (!prop_buf || buf_len < need)
+        return static_cast<int32_t>(NtStatus::BufferTooSmall);
+    std::memcpy(prop_buf, fallback, need);
+    return 0;
+}
+__attribute__((ms_abi)) void* shim_IoBuildSynchronousFsdRequest(
+    uint32_t major, void* /*device*/, void* buffer, uint32_t length,
+    void* /*offset*/, void* /*event*/, void* io_status) {
+    auto* irp = static_cast<uint8_t*>(shim_pool().allocate(
+        PoolType::NonPagedNx, LONGENE_NT_IRP_SIZE + 96, 0x5052494c));
+    if (!irp) return nullptr;
+    uint16_t type = LONGENE_NT_IRP_TYPE;
+    uint16_t sz = LONGENE_NT_IRP_SIZE;
+    std::memcpy(irp + 0, &type, 2);
+    std::memcpy(irp + 2, &sz, 2);
+    std::memcpy(irp + LONGENE_NT_IRP_SYSTEM_BUFFER_OFFSET, &buffer, 8);
+    std::memcpy(irp + LONGENE_NT_IRP_USER_IOSB_OFFSET, &io_status, 8);
+    auto* slot = irp + LONGENE_NT_IRP_SIZE;
+    slot[0] = static_cast<uint8_t>(major);
+    std::memcpy(slot + 8, &length, 4);
+    void* next_sp = slot;
+    std::memcpy(irp + LONGENE_NT_IRP_CURRENT_STACK_OFFSET, &next_sp, 8);
+    irp[LONGENE_NT_IRP_STACK_COUNT_OFFSET] = 1;
+    irp[LONGENE_NT_IRP_CURRENT_LOC_OFFSET] = 1;
+    return irp;
+}
+static uint8_t g_configuration_information[64] = {0};
+__attribute__((ms_abi)) void* shim_IoGetConfigurationInformation() {
+    return g_configuration_information;
+}
+__attribute__((ms_abi)) int32_t shim_IoQueryDeviceDescription(
+    void*, void*, void*, void*, void*, void*, void*, void*) {
+    return static_cast<int32_t>(NtStatus::ObjectNameNotFound);
+}
+__attribute__((ms_abi)) void* shim_MmMapIoSpace(uint64_t /*phys*/, size_t bytes,
+                                                uint32_t /*cache*/) {
+    if (bytes == 0 || bytes > 16 * 1024 * 1024) return nullptr;
+    return shim_pool().allocate(PoolType::NonPagedNx, bytes, 0x4F494D4D /*'MMIO'*/);
+}
+__attribute__((ms_abi)) void shim_MmUnmapIoSpace(void* base, size_t) {
+    if (base) shim_pool().free(base);
+}
+__attribute__((ms_abi)) uint8_t shim_MmIsAddressValid(void* addr) {
+    return addr != nullptr ? 1 : 0;
+}
+__attribute__((ms_abi)) uint8_t shim_HalTranslateBusAddress(
+    int /*iface*/, uint32_t /*bus*/, uint64_t bus_addr, uint32_t* addr_space,
+    uint64_t* translated) {
+    if (addr_space) *addr_space = 0;  // memory space
+    if (translated) *translated = bus_addr;
+    return 1;
+}
+
 }  // extern "C"
 
 }  // namespace
@@ -1612,6 +1755,29 @@ ShimRegistry ShimRegistry::with_builtins() {
     add("RtlInitializeSid", reinterpret_cast<void*>(&shim_RtlInitializeSid));
     add("RtlValidSid", reinterpret_cast<void*>(&shim_RtlValidSid));
     add("RtlLengthSid", reinterpret_cast<void*>(&shim_RtlLengthSid));
+    add("strlen", reinterpret_cast<void*>(&shim_strlen));
+    add("strnlen", reinterpret_cast<void*>(&shim_strnlen));
+    add("strcpy", reinterpret_cast<void*>(&shim_strcpy));
+    add("strchr", reinterpret_cast<void*>(&shim_strchr));
+    add("mbstowcs", reinterpret_cast<void*>(&shim_mbstowcs));
+    add("RtlAppendUnicodeToString",
+        reinterpret_cast<void*>(&shim_RtlAppendUnicodeToString));
+    add("RtlIntegerToUnicodeString",
+        reinterpret_cast<void*>(&shim_RtlIntegerToUnicodeString));
+    add("RtlGetVersion", reinterpret_cast<void*>(&shim_RtlGetVersion));
+    add("IoGetDeviceProperty",
+        reinterpret_cast<void*>(&shim_IoGetDeviceProperty));
+    add("IoBuildSynchronousFsdRequest",
+        reinterpret_cast<void*>(&shim_IoBuildSynchronousFsdRequest));
+    add("IoGetConfigurationInformation",
+        reinterpret_cast<void*>(&shim_IoGetConfigurationInformation));
+    add("IoQueryDeviceDescription",
+        reinterpret_cast<void*>(&shim_IoQueryDeviceDescription));
+    add("MmMapIoSpace", reinterpret_cast<void*>(&shim_MmMapIoSpace));
+    add("MmUnmapIoSpace", reinterpret_cast<void*>(&shim_MmUnmapIoSpace));
+    add("MmIsAddressValid", reinterpret_cast<void*>(&shim_MmIsAddressValid));
+    add("HalTranslateBusAddress",
+        reinterpret_cast<void*>(&shim_HalTranslateBusAddress));
 
     // USBD.SYS
     r.add("usbd.sys", "USBD_GetUSBDIVersion",

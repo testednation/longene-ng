@@ -266,6 +266,27 @@ bool parse_zip(const std::vector<uint8_t>& bytes,
         }
         if (i == 0) break;
     }
+    // Authenticode-signed PE self-extracting ZIPs (e.g., WibuKey64.exe) append
+    // a WIN_CERTIFICATE signature block after the ZIP EOCD.
+    if (eocd == SIZE_MAX && bytes.size() >= 64 && bytes[0] == 'M' &&
+        bytes[1] == 'Z') {
+        size_t sig_scan = std::min<size_t>(bytes.size(), 262144);
+        for (size_t i = bytes.size() - 22 + 1; i-- > bytes.size() - sig_scan;) {
+            if (bytes[i] == 'P' && bytes[i + 1] == 'K' && bytes[i + 2] == 5 &&
+                bytes[i + 3] == 6) {
+                uint32_t cd_sz = rd32(bytes, i + 12);
+                uint32_t cd_off = rd32(bytes, i + 16);
+                if (cd_sz >= 46 && cd_sz <= i && cd_off <= i - cd_sz) {
+                    size_t cd_pos = i - cd_sz;
+                    if (std::memcmp(&bytes[cd_pos], "PK\x01\x02", 4) == 0) {
+                        eocd = i;
+                        break;
+                    }
+                }
+            }
+            if (i == 0) break;
+        }
+    }
     if (eocd == SIZE_MAX) {
         problem = "no ZIP directory found at the end of the file";
         return false;
@@ -1703,6 +1724,57 @@ ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
         }
         file.close();
         result.extracted_files.push_back(e.name);
+        // Auto-expand Microsoft SZDD compressed driver files (.sy_ -> .sys).
+        if (ends_with_ci(e.name, ".sy_")) {
+            std::ifstream sin(target, std::ios::binary);
+            std::vector<uint8_t> raw((std::istreambuf_iterator<char>(sin)),
+                                     std::istreambuf_iterator<char>());
+            if (raw.size() >= 14 &&
+                std::memcmp(raw.data(), "SZDD\x88\xf0'3", 8) == 0 &&
+                raw[8] == 'A') {
+                uint32_t out_len = rd32(raw, 10);
+                if (out_len > 0 && out_len <= 32u * 1024 * 1024) {
+                    std::vector<uint8_t> ring(4096, 0x20);
+                    size_t rpos = 4096 - 16;
+                    std::vector<uint8_t> dec;
+                    dec.reserve(out_len);
+                    size_t si = 14;
+                    while (si < raw.size() && dec.size() < out_len) {
+                        uint8_t ctrl = raw[si++];
+                        for (int bit = 0; bit < 8 && si < raw.size() && dec.size() < out_len; ++bit) {
+                            if (ctrl & (1u << bit)) {
+                                uint8_t b = raw[si++];
+                                dec.push_back(b);
+                                ring[rpos] = b;
+                                rpos = (rpos + 1) & 4095u;
+                            } else {
+                                if (si + 1 >= raw.size()) break;
+                                uint8_t lo = raw[si++];
+                                uint8_t hi = raw[si++];
+                                size_t off = lo | (static_cast<size_t>(hi & 0xf0u) << 4);
+                                size_t len = static_cast<size_t>(hi & 0x0fu) + 3;
+                                for (size_t k = 0; k < len && dec.size() < out_len; ++k) {
+                                    uint8_t b = ring[(off + k) & 4095u];
+                                    dec.push_back(b);
+                                    ring[rpos] = b;
+                                    rpos = (rpos + 1) & 4095u;
+                                }
+                            }
+                        }
+                    }
+                    if (dec.size() == out_len) {
+                        std::string sys_name = e.name.substr(0, e.name.size() - 1) + "s";
+                        fs::path sys_target = out / fs::path(sys_name);
+                        std::ofstream sout(sys_target, std::ios::binary | std::ios::trunc);
+                        if (sout) {
+                            sout.write(reinterpret_cast<const char*>(dec.data()),
+                                       static_cast<std::streamsize>(dec.size()));
+                            result.extracted_files.push_back(sys_name);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     result.ok = true;

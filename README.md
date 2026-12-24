@@ -3,15 +3,16 @@
 A modern C/C++ Windows driver compatibility layer for Linux, focused on
 legitimately owned licence dongles and industrial hardware.
 
-**Status: 3.6.0 — 32-bit Wine shim + WinUSB/HID shims + PCI/RemoteApp CLI.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
+**Status: 3.7.0 — 32-bit WinUSB/HID + VFIO data path + 6/6 vendor drivers + software-dongle verification.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
 (object manager, events/mutexes/semaphores, DPC queue, timers, IRQL,
 pool allocator with leak detection, MDLs), sandboxed `longene-host serve`,
-real Windows x64 `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims (proven on signed MARX,
-KEYLOK, and Guardant `.sys` drivers), 64-bit & 32-bit Wine client shims
-(`longene_wine.dll`, `longene_wine32.dll`, `winusb_longene.dll`, `hid_longene.dll`),
-persistent TCP `service-shim`, Tier 3 PCI/VFIO probe (`longenectl pci-probe`),
-Tier 4 RemoteApp `.rdp` generator (`longenectl vm rdp`), INF parsing,
-PE `.rsrc`/MSI/CAB/ZIP extraction, and hash-pinned driver store work today. See
+100+ Windows x64 `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims (proven on signed MARX,
+KEYLOK, Guardant, and WIBU WibuKey `.sys` drivers), 64-bit & 32-bit Wine client shims
+(`longene_wine{,32}.dll`, `winusb_longene{,32}.dll`, `hid_longene{,32}.dll`),
+persistent TCP `service-shim` (proven with WIBU CodeMeter 9.10b and Guardant Control
+Center 4.6.0 software-dongle runtimes), Tier 3 VFIO data path + `longenectl pci-probe`,
+Tier 4 RemoteApp `.rdp` generator (`longenectl vm rdp`), Authenticode-signed SFX ZIP +
+`SZDD` `.sy_` + PE `.rsrc`/MSI/CAB extraction, and hash-pinned driver store work today. See
 `docs/DESIGN.md` for the full design and `docs/ROADMAP.md` for milestones.
 
 ## New here? Start here
@@ -88,13 +89,13 @@ be present and answer for itself, exactly as on Windows.
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest release: Longene-ng 3.6.0: 32-bit Wine shim + WinUSB/HID shims + PCI/RemoteApp CLI
+## Latest release: Longene-ng 3.7.0: 32-bit WinUSB/HID + VFIO data path + software-dongle verification
 
-Released 2026-12-24. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v3.6.0)
+Released 2026-12-24. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v3.7.0)
 
 Downloads:
-- [longene-ng-v3.6.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.6.0/longene-ng-v3.6.0-linux-x86_64.tar.gz)
-- [longene-ng-v3.6.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v3.6.0/longene-ng-v3.6.0-linux-x86_64.deb)
-- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v3.6.0/SHA256SUMS.txt)
+- [longene-ng-v3.7.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.7.0/longene-ng-v3.7.0-linux-x86_64.tar.gz)
+- [longene-ng-v3.7.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v3.7.0/longene-ng-v3.7.0-linux-x86_64.deb)
+- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v3.7.0/SHA256SUMS.txt)
 
 <!-- latest-release:end -->

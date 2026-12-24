@@ -11,7 +11,7 @@ rm -rf "$OUT/longene-ng-$VERSION"
 mkdir -p "$OUT/longene-ng-$VERSION"
 cp build-release/longenectl build-release/longene-host build-release/longened \
    "$OUT/longene-ng-$VERSION/"
-for extra in longene_wine.dll longene_launcher.exe longene_wine32.dll longene_launcher32.exe winusb_longene.dll hid_longene.dll; do
+for extra in longene_wine.dll longene_launcher.exe winusb_longene.dll hid_longene.dll longene_wine32.dll longene_launcher32.exe winusb_longene32.dll hid_longene32.dll; do
   if [ -f "build-release/$extra" ]; then
     cp "build-release/$extra" "$OUT/longene-ng-$VERSION/"
   fi

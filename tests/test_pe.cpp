@@ -16,6 +16,7 @@ void test_ipc();       // from test_ipc.cpp
 void test_wine_client();  // from test_wine_client.cpp
 void test_fuzz();      // from test_fuzz.cpp
 void test_tiers();     // from test_tiers.cpp
+void test_vfio();      // from test_vfio.cpp
 void test_compat();    // from test_compat.cpp
 void test_software_dongle();  // from test_software_dongle.cpp
 void test_installer();  // from test_installer.cpp
@@ -84,6 +85,7 @@ int main() {
     test_wine_client();
     test_fuzz();
     test_tiers();
+    test_vfio();
     test_compat();
     test_software_dongle();
     test_installer();

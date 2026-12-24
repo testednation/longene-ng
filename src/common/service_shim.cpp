@@ -62,9 +62,13 @@ std::vector<ServiceProfile> known_service_profiles() {
     return {
         {"Sentinel LDK License Manager", "hasplms", 1947,
          "Thales Sentinel/HASP: apps query the service, service "
-         "talks to the dongle driver."},
+         "talks to the dongle driver or SL software container."},
         {"CodeMeter License Server", "CodeMeter", 22350,
-         "WIBU CodeMeter: service + CmDongle driver + WebAdmin (22352)."},
+         "WIBU CodeMeter: service + CmDongle/CmActLicense + WebAdmin (22352)."},
+        {"Guardant Control Center", "grdcontrol", 3189,
+         "Guardant Sign/Time/DL software & network license server + Web UI."},
+        {"WibuKey Network Server", "wksvw32", 22347,
+         "WIBU WibuKey network licence server (TCP 22347)."},
         {"KEYLOK network server", "klserver", 0,
          "KEYLOK network mode only; standalone needs no service."},
         {"Virbox License Service", "virbox", 0,
