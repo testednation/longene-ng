@@ -54,9 +54,11 @@ bool install_seccomp() {
     return syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog) == 0;
 }
 
-void apply_limits() {
-    struct rlimit cpu{10, 10};                    // 10s CPU
-    setrlimit(RLIMIT_CPU, &cpu);
+void apply_limits(uint32_t cpu_seconds) {
+    if (cpu_seconds > 0) {
+        struct rlimit cpu{cpu_seconds, cpu_seconds};
+        setrlimit(RLIMIT_CPU, &cpu);
+    }
 #if defined(__SANITIZE_ADDRESS__)
     // ASan reserves a huge shadow region; an address-space cap breaks it.
 #else
@@ -71,6 +73,11 @@ void apply_limits() {
 }
 
 }  // namespace
+
+bool enter_host_sandbox(uint32_t cpu_seconds) {
+    apply_limits(cpu_seconds);
+    return install_seccomp();
+}
 
 SandboxResult run_driver_sandboxed(const std::filesystem::path& sys_path,
                                    uint32_t timeout_ms) {
@@ -90,7 +97,7 @@ SandboxResult run_driver_sandboxed(const std::filesystem::path& sys_path,
     if (pid == 0) {
         // Child: the only place vendor code ever runs.
         close(pipefd[0]);
-        apply_limits();
+        apply_limits(10);
         install_seccomp();
         ChildReport report{0, 0, 0};
         std::ifstream in(sys_path, std::ios::binary);
@@ -101,13 +108,27 @@ SandboxResult run_driver_sandboxed(const std::filesystem::path& sys_path,
         auto driver = LoadedDriver::load(bytes, shims, error);
         if (driver) {
             report.loaded = 1;
-            LONGENE_DRIVER_OBJECT object{};
+            // Genuine x64 DRIVER_OBJECT (0x150) + DRIVER_EXTENSION (0x40),
+            // overlapping LONGENE_DRIVER_OBJECT for synthetic drivers.
+            alignas(8) uint8_t drv_buf[LONGENE_NT_DRIVER_OBJECT_SIZE] = {};
+            alignas(8) uint8_t ext_buf[LONGENE_NT_DRIVER_EXTENSION_SIZE] = {};
+            uint16_t drv_type = LONGENE_NT_DRIVER_TYPE;
+            uint16_t drv_size = LONGENE_NT_DRIVER_OBJECT_SIZE;
+            void* ext_ptr = ext_buf;
+            void* drv_ptr = drv_buf;
+            std::memcpy(drv_buf + 0, &drv_type, 2);
+            std::memcpy(drv_buf + 2, &drv_size, 2);
+            std::memcpy(drv_buf + LONGENE_NT_DRIVER_OBJECT_EXTENSION_OFFSET,
+                        &ext_ptr, 8);
+            std::memcpy(ext_buf + 0, &drv_ptr, 8);
             auto status = driver->call_driver_entry(
-                &object, u"\\Registry\\Machine\\Longene");
+                drv_buf,
+                u"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Longene");
             if (status) {
                 report.entry_status = *status;
+                auto* simp = reinterpret_cast<LONGENE_DRIVER_OBJECT*>(drv_buf);
                 report.magic_ok =
-                    object.magic_out == LONGENE_DRIVER_MAGIC ? 1 : 0;
+                    simp->magic_out == LONGENE_DRIVER_MAGIC ? 1 : 0;
             } else {
                 report.entry_status = static_cast<int32_t>(0xC00000BB);
             }

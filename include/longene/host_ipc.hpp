@@ -11,6 +11,17 @@
 
 namespace longene {
 
+// Bind and listen on a Unix socket (0600) before entering a sandbox.
+// Returns fd >= 0 on success, or -1 and sets error.
+int open_ipc_listener(const std::filesystem::path& socket_path,
+                      std::string& error);
+
+// Serve IPC requests on an already-bound listener fd (closed on return).
+std::string serve_ipc_listener(
+    int listener_fd, const std::filesystem::path& socket_path,
+    const std::function<ipc::Response(const ipc::Message&)>& handler,
+    int max_messages = 0);
+
 // Serve IPC requests on a Unix socket (0600) until max_messages
 // (0 = forever; tests set a bound). Returns "" or plain error.
 std::string serve_ipc_socket(

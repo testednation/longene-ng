@@ -51,5 +51,25 @@ void test_ipc() {
     assert(handled.status == NtStatus::Success && handled.payload.size() == 4);
     assert(handled.request_id == 42);
 
+    // Binary-safe response round-trip: embedded 0x00 bytes must survive intact,
+    // both with and without an attached plain-language message.
+    {
+        ipc::Response bin_resp;
+        bin_resp.request_id = 77;
+        bin_resp.status = NtStatus::Success;
+        bin_resp.payload = {0x00, 0xde, 0xad, 0x00, 0xbe, 0xef, 0x00};
+        auto bin_wire = ipc::encode(bin_resp);
+        ipc::Response bin_dec;
+        size_t bin_consumed = 0;
+        assert(ipc::decode_response(bin_wire, bin_dec, bin_consumed));
+        assert(bin_dec.payload == bin_resp.payload && bin_dec.message.empty());
+
+        bin_resp.message = "binary+text";
+        bin_wire = ipc::encode(bin_resp);
+        assert(ipc::decode_response(bin_wire, bin_dec, bin_consumed));
+        assert(bin_dec.payload == bin_resp.payload);
+        assert(bin_dec.message == "binary+text");
+    }
+
     std::cout << "ipc: ok\n";
 }

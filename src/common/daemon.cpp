@@ -1,6 +1,7 @@
 #include "longene/daemon.hpp"
 
 #include "longene/host_ipc.hpp"
+#include "longene/pe.hpp"
 #include "longene/supervisor.hpp"
 #include "longene/usb.hpp"
 
@@ -9,6 +10,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -253,28 +255,56 @@ std::string run_daemon(const DaemonOptions& options,
             if (!event.added) {
                 supervisor.stop(key);
             } else if (event.claimed && event.plan.driver) {
-                // First .sys in the stored package is the driver
-                // to host for this device.
+                // Prefer an x86_64 (PE32+) .sys in the stored package; fall back
+                // to the first .sys if architecture cannot be distinguished.
                 std::string sys;
+                std::string fallback_sys;
                 std::error_code walk_ec;
                 for (const auto& entry : fs::recursive_directory_iterator(
                          event.plan.driver->path, walk_ec)) {
+                    if (!entry.is_regular_file()) continue;
                     std::string name = entry.path().filename().string();
                     if (name.size() > 4 &&
                         (name.ends_with(".sys") || name.ends_with(".SYS"))) {
-                        sys = entry.path().string();
-                        break;
+                        if (fallback_sys.empty()) fallback_sys = entry.path().string();
+                        std::ifstream f(entry.path(), std::ios::binary);
+                        std::vector<uint8_t> head(4096);
+                        f.read(reinterpret_cast<char*>(head.data()),
+                               static_cast<std::streamsize>(head.size()));
+                        head.resize(static_cast<size_t>(f.gcount()));
+                        auto pe = parse_pe(head);
+                        if (pe.ok && pe.info.machine == 0x8664 &&
+                            pe.info.is_pe32_plus) {
+                            sys = entry.path().string();
+                            break;
+                        }
                     }
                 }
+                if (sys.empty()) sys = fallback_sys;
                 if (sys.empty()) {
                     if (log)
                         log("no .sys file in the installed driver "
                             "package, so no driver host was started");
                 } else {
-                    std::string host_error = supervisor.start(
-                        {key,
-                         {options.host_program, "serve", sys, "--socket",
-                          host_socket_path(key).string()}});
+                    std::vector<std::string> argv = {
+                        options.host_program, "serve", sys, "--socket",
+                        host_socket_path(key).string()};
+                    // If sysfs exposes busnum/devnum, pass /dev/bus/usb/BBB/DDD.
+                    if (!event.device.sysfs_path.empty()) {
+                        std::ifstream bf(fs::path(event.device.sysfs_path) / "busnum");
+                        std::ifstream df(fs::path(event.device.sysfs_path) / "devnum");
+                        int bus = 0, dev = 0;
+                        if ((bf >> bus) && (df >> dev) && bus > 0 && dev > 0) {
+                            char node[64];
+                            std::snprintf(node, sizeof(node),
+                                          "/dev/bus/usb/%03d/%03d", bus, dev);
+                            if (fs::exists(node, walk_ec)) {
+                                argv.push_back("--usb-node");
+                                argv.push_back(node);
+                            }
+                        }
+                    }
+                    std::string host_error = supervisor.start({key, argv});
                     if (!host_error.empty() && log) log(host_error);
                 }
             }
@@ -293,10 +323,10 @@ std::string run_daemon(const DaemonOptions& options,
 
         int conn = ::accept(listener, nullptr, nullptr);
         if (conn < 0) continue;
-        // A stuck client must not stall device watching forever.
-        timeval timeout{5, 0};
+        // Short per-frame timeout so a quiet client never stalls USB polling.
+        timeval timeout{1, 0};
         setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        // One client at a time; each request is one IPC frame.
+        fs::path pinned_host_socket;
         while (!g_stop &&
                (options.max_messages == 0 ||
                 answered < options.max_messages)) {
@@ -313,13 +343,30 @@ std::string run_daemon(const DaemonOptions& options,
             ipc::Message message;
             size_t consumed = 0;
             if (!ipc::decode_message(frame, message, consumed)) break;
-            fs::path host_socket;
-            for (const auto& device : watcher.snapshot())
-                if (device.claimed) {
-                    host_socket = host_socket_path(
+            fs::path host_socket = pinned_host_socket;
+            if (message.type == ipc::MessageType::OpenDevice) {
+                std::string target(message.payload.begin(), message.payload.end());
+                host_socket.clear();
+                for (const auto& device : watcher.snapshot()) {
+                    if (!device.claimed) continue;
+                    fs::path cand = host_socket_path(
                         DeviceWatcher::device_key(device.device));
-                    break;
+                    if (host_socket.empty()) host_socket = cand;
+                    if (!device.device.product.empty() &&
+                        target.find(device.device.product) != std::string::npos) {
+                        host_socket = cand;
+                        break;
+                    }
                 }
+                pinned_host_socket = host_socket;
+            } else if (host_socket.empty()) {
+                for (const auto& device : watcher.snapshot())
+                    if (device.claimed) {
+                        host_socket = host_socket_path(
+                            DeviceWatcher::device_key(device.device));
+                        break;
+                    }
+            }
             ipc::Response response = daemon_handle(
                 message, watcher, dongle ? &*dongle : nullptr, host_socket);
             if (!write_exact(conn, ipc::encode(response))) break;

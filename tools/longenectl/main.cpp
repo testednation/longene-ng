@@ -13,9 +13,12 @@
 #include "longene/synthetic.hpp"
 #include "../../wine-client/device_client.h"
 #include "longene/usb.hpp"
+#include "longene/pe.hpp"
 #include "longene/version.hpp"
 
+#include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -24,8 +27,9 @@
 #include <thread>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
-#include <unistd.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -408,7 +412,71 @@ static int cmd_service_shim(int argc, char** argv) {
                      "handler;\nthe shim never invents licence answers.\n";
         return 0;
     }
-    std::cout << "Usage: longenectl service-shim [--list|--selftest]\n";
+    if (mode == "--proxy" && argc >= 5) {
+        uint16_t listen_port = static_cast<uint16_t>(std::stoi(argv[3]));
+        std::string target = argv[4];
+        size_t colon = target.find(':');
+        if (colon == std::string::npos) {
+            std::cout << "Usage: longenectl service-shim --proxy <listen_port> <host:port>\n";
+            return 2;
+        }
+        std::string host = target.substr(0, colon);
+        uint16_t target_port = static_cast<uint16_t>(std::stoi(target.substr(colon + 1)));
+        ServiceProfile prof{"TCP Licence Service Proxy", "proxy", listen_port,
+                            "Forwarding 127.0.0.1:" + std::to_string(listen_port) +
+                                " -> " + host + ":" + std::to_string(target_port)};
+        auto shim = ServiceShim::tcp_proxy(prof, host, target_port);
+        std::string err = shim->start(listen_port);
+        if (!err.empty()) {
+            std::cout << "Service proxy failed: " << err << "\n";
+            return 1;
+        }
+        std::cout << "Service proxy listening on 127.0.0.1:" << shim->port()
+                  << " -> " << host << ":" << target_port
+                  << " (persistent TCP sessions; Ctrl-C to stop)\n" << std::flush;
+        for (;;) ::pause();
+    }
+    if (mode == "--run-wine" && argc >= 4) {
+        if (!on_path("wine")) {
+            std::cout << "Wine is not installed; install Wine to supervise a Windows licence service.\n";
+            return 1;
+        }
+        std::string exe = argv[3];
+        uint16_t probe_port = 0;
+        std::vector<std::string> cmd = {"wine", exe};
+        for (int i = 4; i < argc; ++i) {
+            if (std::string(argv[i]) == "--port" && i + 1 < argc) {
+                probe_port = static_cast<uint16_t>(std::stoi(argv[++i]));
+            } else {
+                cmd.push_back(argv[i]);
+            }
+        }
+        ServiceProfile prof{"Wine Licence Service", fs::path(exe).filename().string(),
+                            probe_port, "Supervised under Wine"};
+        WineServiceSupervisor sup(prof, cmd);
+        std::string err = sup.start();
+        if (!err.empty()) {
+            std::cout << "Could not start service: " << err << "\n";
+            return 1;
+        }
+        std::cout << "Started " << prof.service << " under Wine (pid " << sup.pid() << ")";
+        if (probe_port) {
+            bool up = false;
+            for (int i = 0; i < 30; ++i) {
+                if (tcp_port_ready("127.0.0.1", probe_port, 100)) { up = true; break; }
+                ::usleep(100000);
+            }
+            std::cout << (up ? " -- TCP port " + std::to_string(probe_port) + " is listening"
+                             : " -- TCP port " + std::to_string(probe_port) + " not yet open");
+        }
+        std::cout << "\nSupervising (Ctrl-C to stop)...\n" << std::flush;
+        while (sup.poll_and_supervise(3)) ::usleep(250000);
+        std::cout << "Service exited after " << sup.restarts() << " restart(s).\n";
+        return 1;
+    }
+    std::cout << "Usage: longenectl service-shim [--list|--selftest|"
+                 "--proxy <listen_port> <host:port>|"
+                 "--run-wine <service.exe> [--port <p>]]\n";
     return 2;
 }
 
@@ -596,15 +664,146 @@ int main(int argc, char** argv) {
         }
         std::cout << "Device plan before launch:\n";
         cmd_plan();
-        std::string command = "LONGENE_BROKER_SOCKET=${LONGENE_BROKER_SOCKET:-/tmp/longene-broker.sock} wine";
-        for (int i = 2; i < argc; ++i) {
-            command += " '";
-            for (const char* c = argv[i]; *c; ++c)
-                command += (*c == '\'') ? "'\\''" : std::string(1, *c);
-            command += "'";
+
+        auto quote = [](const std::string& s) {
+            std::string q = "'";
+            for (char c : s) q += (c == '\'') ? "'\\''" : std::string(1, c);
+            q += "'";
+            return q;
+        };
+
+        // Locate sibling longene_wine.dll + longene_launcher.exe next to longenectl.
+        // Only inject the 64-bit Wine shim DLL when the target .exe is PE32+ (x64).
+        fs::path self_dir;
+        std::error_code ec;
+        if (fs::path self = fs::read_symlink("/proc/self/exe", ec); !ec)
+            self_dir = self.parent_path();
+        fs::path dll_path = self_dir / "longene_wine.dll";
+        fs::path launcher_path = self_dir / "longene_launcher.exe";
+        bool target_is_x64 = true;
+        {
+            std::ifstream tf(argv[2], std::ios::binary);
+            if (tf) {
+                std::vector<uint8_t> head(4096);
+                tf.read(reinterpret_cast<char*>(head.data()),
+                        static_cast<std::streamsize>(head.size()));
+                head.resize(static_cast<size_t>(tf.gcount()));
+                auto pe = parse_pe(head);
+                if (pe.ok && !pe.info.is_pe32_plus) target_is_x64 = false;
+            }
         }
-        std::cout << "Launching under Wine...\n";
-        return std::system(command.c_str()) == 0 ? 0 : 1;
+        bool have_shim = target_is_x64 && fs::exists(dll_path, ec) &&
+                         fs::exists(launcher_path, ec);
+        if (!target_is_x64)
+            std::cout << "Note: 32-bit Windows executable detected; launching directly under Wine.\n";
+
+        // Start a localhost-only TCP -> Unix-socket bridge while Wine runs so
+        // longene_wine.dll (which runs under Windows Winsock) reaches longened.
+        fs::path broker_sock = default_broker_socket();
+        int tcp_listener = -1;
+        uint16_t tcp_port = 0;
+        std::atomic<bool> bridge_stop{false};
+        std::thread bridge_thread;
+        if (have_shim) {
+            tcp_listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            if (tcp_listener >= 0) {
+                int yes = 1;
+                ::setsockopt(tcp_listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+                sockaddr_in addr{};
+                addr.sin_family = AF_INET;
+                addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                addr.sin_port = 0;
+                if (::bind(tcp_listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 &&
+                    ::listen(tcp_listener, 8) == 0) {
+                    sockaddr_in bound{};
+                    socklen_t blen = sizeof(bound);
+                    ::getsockname(tcp_listener, reinterpret_cast<sockaddr*>(&bound), &blen);
+                    tcp_port = ntohs(bound.sin_port);
+                    bridge_thread = std::thread([tcp_listener, broker_sock, &bridge_stop]() {
+                        while (!bridge_stop.load()) {
+                            int cfd = ::accept(tcp_listener, nullptr, nullptr);
+                            if (cfd < 0) break;
+                            std::thread([cfd, broker_sock]() {
+                                int ufd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+                                sockaddr_un uaddr{};
+                                uaddr.sun_family = AF_UNIX;
+                                std::strncpy(uaddr.sun_path, broker_sock.c_str(),
+                                             sizeof(uaddr.sun_path) - 1);
+                                if (ufd < 0 ||
+                                    ::connect(ufd, reinterpret_cast<sockaddr*>(&uaddr),
+                                              sizeof(uaddr)) != 0) {
+                                    if (ufd >= 0) ::close(ufd);
+                                    ::close(cfd);
+                                    return;
+                                }
+                                struct pollfd pfds[2] = {
+                                    {cfd, POLLIN, 0},
+                                    {ufd, POLLIN, 0},
+                                };
+                                uint8_t buf[8192];
+                                for (;;) {
+                                    int r = ::poll(pfds, 2, 1000);
+                                    if (r < 0) break;
+                                    if (r == 0) continue;
+                                    if (pfds[0].revents & POLLIN) {
+                                        ssize_t n = ::read(cfd, buf, sizeof(buf));
+                                        if (n <= 0) break;
+                                        ssize_t off = 0;
+                                        while (off < n) {
+                                            ssize_t w = ::write(ufd, buf + off, static_cast<size_t>(n - off));
+                                            if (w <= 0) { n = -1; break; }
+                                            off += w;
+                                        }
+                                        if (n <= 0) break;
+                                    }
+                                    if (pfds[1].revents & POLLIN) {
+                                        ssize_t n = ::read(ufd, buf, sizeof(buf));
+                                        if (n <= 0) break;
+                                        ssize_t off = 0;
+                                        while (off < n) {
+                                            ssize_t w = ::write(cfd, buf + off, static_cast<size_t>(n - off));
+                                            if (w <= 0) { n = -1; break; }
+                                            off += w;
+                                        }
+                                        if (n <= 0) break;
+                                    }
+                                    if ((pfds[0].revents | pfds[1].revents) & (POLLHUP | POLLERR))
+                                        break;
+                                }
+                                ::close(ufd);
+                                ::close(cfd);
+                            }).detach();
+                        }
+                    });
+                } else {
+                    ::close(tcp_listener);
+                    tcp_listener = -1;
+                }
+            }
+        }
+
+        std::string command = "LONGENE_BROKER_SOCKET=" + quote(broker_sock.string());
+        if (tcp_port > 0)
+            command += " LONGENE_BROKER_TCP=127.0.0.1:" + std::to_string(tcp_port);
+        command += " wine";
+        if (have_shim && tcp_port > 0) {
+            command += " " + quote(launcher_path.string()) + " " +
+                       quote(dll_path.string());
+            std::cout << "Launching under Wine with Longene device shim (127.0.0.1:"
+                      << tcp_port << " -> " << broker_sock.string() << ")...\n";
+        } else {
+            std::cout << "Launching under Wine...\n";
+        }
+        for (int i = 2; i < argc; ++i) command += " " + quote(argv[i]);
+        int rc = std::system(command.c_str());
+
+        if (tcp_listener >= 0) {
+            bridge_stop.store(true);
+            ::shutdown(tcp_listener, SHUT_RDWR);
+            ::close(tcp_listener);
+            if (bridge_thread.joinable()) bridge_thread.join();
+        }
+        return rc == 0 ? 0 : 1;
     }
     if (cmd == "trace") {
         std::cout << "trace: use longenectl plan + doctor for a problem report today.\n";

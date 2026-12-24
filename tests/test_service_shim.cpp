@@ -61,6 +61,49 @@ void test_service_shim() {
     assert(tcp_roundtrip(shim.port(), "SERIAL") == "SOFT-SVC");
     assert(tcp_roundtrip(shim.port(), "bogus") == "ERR");
     assert(shim.requests_seen() == 2);
+    assert(tcp_port_ready("127.0.0.1", shim.port()));
+
+    // Persistent multi-request session over a single TCP connection, AND
+    // bidirectional TCP proxy forwarding into the backend service shim.
+    {
+        auto proxy = ServiceShim::tcp_proxy(
+            {"Proxy Test", "proxy", 0, "proxy test"}, "127.0.0.1", shim.port());
+        assert(proxy->start(0).empty());
+        assert(tcp_port_ready("127.0.0.1", proxy->port()));
+
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        assert(fd >= 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(proxy->port());
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        assert(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+
+        char buf[64] = {};
+        assert(::send(fd, "SERIAL", 6, 0) == 6);
+        ssize_t n1 = ::recv(fd, buf, sizeof(buf), 0);
+        assert(n1 == 8 && std::memcmp(buf, "SOFT-SVC", 8) == 0);
+
+        // Second request on the exact same persistent TCP connection!
+        assert(::send(fd, "bogus", 5, 0) == 5);
+        ssize_t n2 = ::recv(fd, buf, sizeof(buf), 0);
+        assert(n2 == 3 && std::memcmp(buf, "ERR", 3) == 0);
+
+        ::close(fd);
+        proxy->stop();
+    }
+
+    // WineServiceSupervisor: start, supervise, and clean stop.
+    {
+        WineServiceSupervisor sup(
+            {"Sleep Service", "sleep", 0, "supervisor test"}, {"/bin/sleep", "30"});
+        assert(sup.start().empty());
+        assert(sup.alive() && sup.pid() > 0);
+        assert(sup.poll_and_supervise(2));
+        sup.stop();
+        assert(!sup.alive());
+    }
+
     shim.stop();
     assert(!shim.running());
     std::cout << "service-shim: ok\n";

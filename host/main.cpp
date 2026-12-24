@@ -5,6 +5,7 @@
 #include "longene/dispatch.hpp"
 #include "longene/host_ipc.hpp"
 #include "longene/sandbox.hpp"
+#include "longene/usbfs.hpp"
 #include "longene/version.hpp"
 #include "../headers/longene/driver_abi.h"
 #include <fstream>
@@ -76,34 +77,70 @@ static int cmd_load(const char* path, bool call_entry) {
     return sandboxed.entry_called && sandboxed.entry_status == 0 ? 0 : 1;
 }
 
-static int cmd_serve(const char* path, const char* socket_path) {
-    // Supervised mode: start the driver in its sandbox, then answer
-    // IPC forwarded by longened until it stops us (unplug/shutdown).
-    int rc = cmd_load(path, true);
-    if (rc != 0) return rc;
-    if (!socket_path) {
-        std::cout << "Driver host ready; waiting "
-                     "(Ctrl-C / SIGTERM to stop).\n" << std::flush;
-        for (;;) ::pause();
-    }
+static int cmd_serve(const char* path, const char* socket_path,
+                     const char* usb_node) {
+    // Supervised mode: read .sys bytes, open IPC listener and optional
+    // usbfs fd, THEN drop into the seccomp/rlimit sandbox before mapping
+    // or executing any vendor driver code.
     auto bytes = read_file(path);
+    if (bytes.empty()) {
+        std::cerr << "cannot open " << path << "\n";
+        return 2;
+    }
+    int listener_fd = -1;
+    if (socket_path) {
+        std::string bind_err;
+        listener_fd = longene::open_ipc_listener(socket_path, bind_err);
+        if (listener_fd < 0) {
+            std::cerr << bind_err << "\n";
+            return 1;
+        }
+    }
+    std::string usb_err;
+    std::optional<longene::UsbfsBackend> usb_backend =
+        (usb_node && *usb_node)
+            ? longene::UsbfsBackend::open_node(usb_node, usb_err)
+            : std::nullopt;
+    if (usb_node && *usb_node && !usb_backend)
+        std::cerr << "warning: could not open USB node " << usb_node
+                  << ": " << usb_err << "\n";
+    // Enter sandbox permanently for this host process before running driver code.
+    if (!longene::enter_host_sandbox(0)) {
+        std::cerr << "warning: could not install seccomp filter\n";
+    }
     std::string session_error;
-    auto session = longene::DriverSession::start(bytes, session_error);
+    auto session = longene::DriverSession::start(
+        bytes, session_error, usb_backend ? &*usb_backend : nullptr);
     if (!session) {
         std::cerr << "Could not start the driver session: "
                   << session_error << "\n";
+        if (listener_fd >= 0) ::close(listener_fd);
         return 1;
     }
-    std::cout << "Driver host ready; answering IPC on " << socket_path
+    if (!socket_path) {
+        std::cout << "Driver host ready (sandboxed); waiting "
+                     "(Ctrl-C / SIGTERM to stop).\n" << std::flush;
+        for (;;) ::pause();
+    }
+    std::cout << "Driver host ready (sandboxed); answering IPC on "
+              << socket_path
               << (session->has_dispatch()
                       ? " (dispatch routine registered)"
                       : " (no dispatch routine)")
               << "\n" << std::flush;
-    std::string error = longene::serve_ipc_socket(
-        socket_path, [&](const longene::ipc::Message& message) {
+    std::string error = longene::serve_ipc_listener(
+        listener_fd, socket_path, [&](const longene::ipc::Message& message) {
             longene::ipc::Response response;
             response.request_id = message.request_id;
-            if (message.type == longene::ipc::MessageType::Ioctl) {
+            if (message.type == longene::ipc::MessageType::OpenDevice) {
+                auto r = session->create();
+                response.status = r.status;
+                response.message = r.message;
+            } else if (message.type == longene::ipc::MessageType::CloseDevice) {
+                auto r = session->close();
+                response.status = r.status;
+                response.message = r.message;
+            } else if (message.type == longene::ipc::MessageType::Ioctl) {
                 auto result = session->ioctl(message.ioctl_code,
                                              message.payload);
                 response.status = result.status;
@@ -124,18 +161,23 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc >= 3 && std::string(argv[1]) == "inspect") return cmd_inspect(argv[2]);
-    if (argc >= 3 && std::string(argv[1]) == "serve")
-        return cmd_serve(argv[2],
-                         argc >= 5 && std::string(argv[3]) == "--socket"
-                             ? argv[4]
-                             : nullptr);
+    if (argc >= 3 && std::string(argv[1]) == "serve") {
+        const char* sock = nullptr;
+        const char* usb_node = nullptr;
+        for (int i = 3; i + 1 < argc; i += 2) {
+            std::string opt = argv[i];
+            if (opt == "--socket") sock = argv[i + 1];
+            else if (opt == "--usb-node") usb_node = argv[i + 1];
+        }
+        return cmd_serve(argv[2], sock, usb_node);
+    }
     if (argc >= 3 && std::string(argv[1]) == "load") {
         bool call_entry = argc >= 4 && std::string(argv[3]) == "--call-entry";
         return cmd_load(argv[2], call_entry);
     }
     std::cout << "Usage: longene-host inspect <driver.sys>\n"
               << "       longene-host load <driver.sys> [--call-entry]\n"
-              << "       longene-host serve <driver.sys>  (supervised by longened)\n"
+              << "       longene-host serve <driver.sys> [--socket <path>] [--usb-node <dev>]\n"
               << "       longene-host --version\n";
     return 2;
 }

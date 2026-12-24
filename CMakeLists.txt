@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(longene-ng VERSION 3.4.0 LANGUAGES C CXX)
+project(longene-ng VERSION 3.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -67,6 +67,33 @@ target_link_libraries(longened PRIVATE longene_common)
 
 add_executable(longene-host host/main.cpp)
 target_link_libraries(longene-host PRIVATE longene_common)
+
+# Wine-side PE shim DLL + launcher: built automatically when mingw-w64 is present
+# so `longenectl run <app.exe>` transparently routes Win32 CreateFile/DeviceIoControl
+# calls from unmodified Windows programs to longened.
+find_program(LONGENE_MINGW64_GCC x86_64-w64-mingw32-gcc)
+if(LONGENE_MINGW64_GCC)
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/longene_wine.dll
+    COMMAND ${LONGENE_MINGW64_GCC} -O2 -Wall -Wextra -shared
+            ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_wine.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/longene_wine.dll -lws2_32
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_wine.c
+    COMMENT "Building Wine client shim DLL (longene_wine.dll)"
+  )
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher.exe
+    COMMAND ${LONGENE_MINGW64_GCC} -O2 -Wall -Wextra
+            ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_launcher.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher.exe -lshell32
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_launcher.c
+    COMMENT "Building Wine client launcher (longene_launcher.exe)"
+  )
+  add_custom_target(longene_wine_shim ALL
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/longene_wine.dll
+            ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher.exe
+  )
+endif()
 
 if(LONGENE_BUILD_TESTS)
   enable_testing()

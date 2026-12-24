@@ -3,12 +3,13 @@
 A modern C/C++ Windows driver compatibility layer for Linux, focused on
 legitimately owned licence dongles and industrial hardware.
 
-**Status: 3.4.0 — Wine gaps closing.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
+**Status: 3.5.0 — Real vendor DriverEntry + Wine shim DLL + persistent service-shim.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
 (object manager, events/mutexes/semaphores, DPC queue, timers, IRQL,
-pool allocator with leak detection, MDLs) and a synthetic dongle
-work today, plus the INF parser and hash-pinned driver store
-(`longenectl install` / `drivers`); running real vendor
-drivers is the rest of M2. See
+pool allocator with leak detection, MDLs), sandboxed `longene-host serve`,
+real Windows x64 `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims (proven on signed MARX,
+KEYLOK, and Guardant `.sys` drivers), `longene_wine.dll` Wine client shim,
+and persistent TCP `service-shim` work today, plus INF parsing, PE `.rsrc`/MSI/CAB/ZIP
+extraction, and hash-pinned driver store (`longenectl install` / `drivers`). See
 `docs/DESIGN.md` for the full design and `docs/ROADMAP.md` for milestones.
 
 ## New here? Start here

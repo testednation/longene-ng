@@ -23,28 +23,47 @@ struct DispatchResult {
 
 class DriverSession {
   public:
-    // Load + DriverEntry. Plain error on failure.
+    // Load + DriverEntry (+ AddDevice if registered). Plain error on failure.
     static std::optional<DriverSession> start(
-        const std::vector<uint8_t>& sys_bytes, std::string& error);
+        const std::vector<uint8_t>& sys_bytes, std::string& error,
+        IUsbBackend* usb_backend = nullptr);
     DriverSession(DriverSession&&) noexcept;
     DriverSession& operator=(DriverSession&&) = delete;
     DriverSession(const DriverSession&) = delete;
     DriverSession& operator=(const DriverSession&) = delete;
     ~DriverSession();
 
-    bool has_dispatch() const { return dispatch_ != nullptr; }
+    bool has_dispatch() const {
+        return dispatch_ != nullptr || kmdf_ioctl_ != nullptr;
+    }
+    bool genuine_layout() const { return genuine_; }
+    void* device_object() const { return device_object_; }
+    void attach_usb_backend(IUsbBackend* backend);
+
+    DispatchResult create();
+    DispatchResult close();
+    DispatchResult read(size_t max_bytes);
+    DispatchResult write(const std::vector<uint8_t>& data);
+    DispatchResult pnp_start();
     DispatchResult ioctl(uint32_t code,
                          const std::vector<uint8_t>& input);
 
   private:
     DriverSession() = default;
+    DispatchResult dispatch_simple_major(uint8_t major, uint8_t minor = 0,
+                                         const std::vector<uint8_t>& input = {},
+                                         size_t max_out = 4096);
     std::optional<LoadedDriver> driver_;
-    void* object_ = nullptr;    // LONGENE_DRIVER_OBJECT (owned)
-    void* dispatch_ = nullptr;  // MajorFunction[DEVICE_CONTROL]
-    bool genuine_ = false;      // genuine NT layouts in use
-    public:
-    bool genuine_layout() const { return genuine_; }
-    private:
+    void* object_ = nullptr;            // genuine DRIVER_OBJECT (owned)
+    void* driver_extension_ = nullptr;  // genuine DRIVER_EXTENSION (owned)
+    void* device_object_ = nullptr;     // active DEVICE_OBJECT
+    bool owns_device_object_ = false;
+    void* dispatch_ = nullptr;          // MajorFunction[DEVICE_CONTROL]
+    void* major_functions_[28] = {};
+    void* kmdf_ioctl_ = nullptr;        // KMDF EvtIoDeviceControl callback
+    void* kmdf_queue_ = nullptr;        // KMDF WDFQUEUE handle
+    IUsbBackend* usb_backend_ = nullptr;
+    bool genuine_ = false;              // genuine NT layouts in use
 };
 
 }  // namespace longene

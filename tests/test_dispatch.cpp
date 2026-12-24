@@ -21,16 +21,20 @@ void test_dispatch() {
     assert(session && session->has_dispatch());
     assert(session->genuine_layout());  // genuine NT IRP path
 
+    assert(session->device_object() != nullptr);
+    assert(session->create().status == NtStatus::Success);
+
     auto serial = session->ioctl(synthetic::kIoctlGetSerial, {});
     assert(serial.status == NtStatus::Success);
     assert(std::string(serial.output.begin(), serial.output.end()) ==
            "SYNTH-0001");
 
-    std::vector<uint8_t> payload = {'h', 'e', 'l', 'l', 'o'};
+    std::vector<uint8_t> payload = {'h', 0x00, 'l', 'l', 'o'};
     auto echo = session->ioctl(synthetic::kIoctlEcho, payload);
     assert(echo.status == NtStatus::Success && echo.output == payload);
 
     auto unknown = session->ioctl(0xdeadbeef, {});
     assert(unknown.status != NtStatus::Success);
+    assert(session->close().status == NtStatus::Success);
     std::cout << "dispatch: ok\n";
 }

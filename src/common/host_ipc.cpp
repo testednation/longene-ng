@@ -66,31 +66,43 @@ fs::path host_socket_path(const std::string& device_key) {
     return fs::temp_directory_path() / name;
 }
 
-std::string serve_ipc_socket(
-    const fs::path& socket_path,
-    const std::function<ipc::Response(const ipc::Message&)>& handler,
-    int max_messages) {
+int open_ipc_listener(const fs::path& socket_path, std::string& error) {
     sockaddr_un addr;
-    if (!fill_addr(socket_path, addr))
-        return "socket path is too long: " + socket_path.string();
+    if (!fill_addr(socket_path, addr)) {
+        error = "socket path is too long: " + socket_path.string();
+        return -1;
+    }
     std::error_code ec;
     fs::remove(socket_path, ec);
     int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (listener < 0)
-        return std::string("could not create socket: ") + std::strerror(errno);
+    if (listener < 0) {
+        error = std::string("could not create socket: ") + std::strerror(errno);
+        return -1;
+    }
     if (::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) !=
             0 ||
         ::listen(listener, 4) != 0) {
-        std::string error = "could not listen on " + socket_path.string() +
-                            ": " + std::strerror(errno);
+        error = "could not listen on " + socket_path.string() + ": " +
+                std::strerror(errno);
         ::close(listener);
-        return error;
+        return -1;
     }
     ::chmod(socket_path.c_str(), 0600);
+    error.clear();
+    return listener;
+}
+
+std::string serve_ipc_listener(
+    int listener, const fs::path& socket_path,
+    const std::function<ipc::Response(const ipc::Message&)>& handler,
+    int max_messages) {
     int answered = 0;
     while (max_messages == 0 || answered < max_messages) {
         int conn = ::accept(listener, nullptr, nullptr);
-        if (conn < 0) break;
+        if (conn < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         timeval timeout{5, 0};
         setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         std::vector<uint8_t> frame;
@@ -105,8 +117,19 @@ std::string serve_ipc_socket(
         ::close(conn);
     }
     ::close(listener);
+    std::error_code ec;
     fs::remove(socket_path, ec);
     return "";
+}
+
+std::string serve_ipc_socket(
+    const fs::path& socket_path,
+    const std::function<ipc::Response(const ipc::Message&)>& handler,
+    int max_messages) {
+    std::string error;
+    int listener = open_ipc_listener(socket_path, error);
+    if (listener < 0) return error;
+    return serve_ipc_listener(listener, socket_path, handler, max_messages);
 }
 
 std::optional<ipc::Response> forward_ipc(const fs::path& socket_path,

@@ -1358,6 +1358,191 @@ bool extract_inno(const std::vector<uint8_t>& bytes,
                            out_dir, options, result);
 }
 
+// ---- PE .rsrc embedded driver extraction -----------------------
+// Many vendor driver setup EXEs (e.g. MARX CBUSetup.exe) embed their
+// .inf/.sys/.cat/.dll files directly as PE resources under custom types
+// like "FILE" or RT_RCDATA (10). Walking the PE resource directory
+// unpacks those driver files with zero vendor code execution.
+std::string sanitize_rsrc_label(const std::string& raw) {
+    std::string out;
+    for (char c : raw) {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' ||
+            c == '-' || c == '.')
+            out.push_back(c);
+        else
+            out.push_back('_');
+    }
+    if (out.empty()) out = "resource";
+    return out;
+}
+
+std::string sniff_driver_resource_ext(const std::vector<uint8_t>& data,
+                                      const std::string& label_lower) {
+    if (data.size() >= 64 && data[0] == 'M' && data[1] == 'Z') {
+        auto pe = parse_pe(data);
+        if (pe.ok) {
+            if (pe.info.subsystem == 1) return ".sys";
+            if (pe.info.is_dll) return ".dll";
+            return ".exe";
+        }
+    }
+    if (data.size() >= 4 && std::memcmp(data.data(), "PK\x03\x04", 4) == 0)
+        return ".zip";
+    if (data.size() >= 4 && std::memcmp(data.data(), "MSCF", 4) == 0)
+        return ".cab";
+    static const uint8_t kOle[4] = {0xd0, 0xcf, 0x11, 0xe0};
+    if (data.size() >= 4 && std::memcmp(data.data(), kOle, 4) == 0)
+        return ".msi";
+    if (data.size() >= 4 && data[0] == 0x30 && data[1] == 0x82 &&
+        label_lower.find("cat") != std::string::npos)
+        return ".cat";
+    std::string head(data.begin(),
+                     data.begin() + std::min<size_t>(data.size(), 4096));
+    if (contains_ci(head, "[version]") && contains_ci(head, "signature"))
+        return ".inf";
+    if (label_lower.find("cat") != std::string::npos && data.size() >= 4 &&
+        data[0] == 0x30 && data[1] == 0x82)
+        return ".cat";
+    return "";
+}
+
+bool extract_pe_resources(const std::vector<uint8_t>& bytes,
+                          const std::string& out_dir,
+                          const ExtractOptions& options,
+                          ExtractResult& result) {
+    if (bytes.size() < 0x100 || bytes[0] != 'M' || bytes[1] != 'Z')
+        return false;
+    uint32_t pe_off = rd32(bytes, 0x3c);
+    if (pe_off + 24 > bytes.size() ||
+        std::memcmp(&bytes[pe_off], "PE\0\0", 4) != 0)
+        return false;
+    size_t coff = static_cast<size_t>(pe_off) + 4;
+    uint16_t num_sec = rd16(bytes, coff + 2);
+    uint16_t opt_sz = rd16(bytes, coff + 16);
+    size_t opt = coff + 20;
+    if (opt + opt_sz > bytes.size() || opt_sz < 96 || num_sec == 0 ||
+        num_sec > 96)
+        return false;
+    uint16_t magic = rd16(bytes, opt);
+    bool pe32_plus = (magic == 0x20b);
+    if (!pe32_plus && magic != 0x10b) return false;
+    size_t dd = opt + (pe32_plus ? 112 : 96);
+    if (dd + 24 > bytes.size()) return false;
+    uint32_t rsrc_rva = rd32(bytes, dd + 16);
+    uint32_t rsrc_sz = rd32(bytes, dd + 20);
+    if (rsrc_rva == 0 || rsrc_sz < 16) return false;
+
+    struct PeSec { uint32_t va, span, rptr, rsz; };
+    std::vector<PeSec> secs;
+    size_t sec_base = opt + opt_sz;
+    for (uint16_t i = 0; i < num_sec; ++i) {
+        size_t s = sec_base + static_cast<size_t>(i) * 40;
+        if (s + 40 > bytes.size()) return false;
+        uint32_t vsz = rd32(bytes, s + 8);
+        uint32_t va = rd32(bytes, s + 12);
+        uint32_t rsz = rd32(bytes, s + 16);
+        uint32_t rptr = rd32(bytes, s + 20);
+        secs.push_back({va, std::max(vsz, rsz), rptr, rsz});
+    }
+    auto rva_to_off = [&](uint32_t rva, size_t need) -> std::optional<size_t> {
+        for (const auto& sec : secs) {
+            if (rva >= sec.va && rva < sec.va + sec.span) {
+                size_t delta = rva - sec.va;
+                if (delta + need <= sec.rsz && sec.rptr + delta + need <= bytes.size())
+                    return static_cast<size_t>(sec.rptr) + delta;
+                return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    };
+    auto rsrc_off_opt = rva_to_off(rsrc_rva, 16);
+    if (!rsrc_off_opt) return false;
+    const size_t rsrc_base = *rsrc_off_opt;
+
+    auto read_res_name = [&](uint32_t name_or_id) -> std::string {
+        if ((name_or_id & 0x80000000u) == 0) return std::to_string(name_or_id);
+        size_t off = rsrc_base + (name_or_id & 0x7fffffffu);
+        if (off + 2 > bytes.size()) return "";
+        uint16_t len = rd16(bytes, off);
+        if (len > 128 || off + 2 + static_cast<size_t>(len) * 2 > bytes.size())
+            return "";
+        std::string s;
+        for (uint16_t i = 0; i < len; ++i) {
+            uint16_t ch = rd16(bytes, off + 2 + static_cast<size_t>(i) * 2);
+            s.push_back(ch >= 0x20 && ch < 0x7f ? static_cast<char>(ch) : '_');
+        }
+        return s;
+    };
+
+    std::vector<CabFile> files;
+    std::set<std::string> used_names;
+    bool has_inf = false, has_sys = false;
+
+    std::function<void(size_t, int, const std::string&, const std::string&)> walk =
+        [&](size_t dir_off, int depth, const std::string& type_lbl,
+            const std::string& name_lbl) {
+            if (depth > 3 || dir_off + 16 > bytes.size() || files.size() >= 512)
+                return;
+            uint16_t nn = rd16(bytes, dir_off + 12);
+            uint16_t nid = rd16(bytes, dir_off + 14);
+            size_t total = static_cast<size_t>(nn) + nid;
+            if (total > 1024 || dir_off + 16 + total * 8 > bytes.size()) return;
+            for (size_t i = 0; i < total && files.size() < 512; ++i) {
+                size_t e = dir_off + 16 + i * 8;
+                uint32_t id = rd32(bytes, e);
+                uint32_t sub = rd32(bytes, e + 4);
+                std::string lbl = read_res_name(id);
+                if (depth == 0) {
+                    // Only inspect RT_RCDATA (10) or named resource types (e.g. FILE).
+                    bool named = (id & 0x80000000u) != 0;
+                    if (!named && id != 10) continue;
+                    if (sub & 0x80000000u)
+                        walk(rsrc_base + (sub & 0x7fffffffu), 1, lbl, "");
+                } else if (depth == 1) {
+                    if (sub & 0x80000000u)
+                        walk(rsrc_base + (sub & 0x7fffffffu), 2, type_lbl, lbl);
+                } else if ((sub & 0x80000000u) == 0) {
+                    size_t data_entry = rsrc_base + sub;
+                    if (data_entry + 16 > bytes.size()) continue;
+                    uint32_t data_rva = rd32(bytes, data_entry);
+                    uint32_t data_sz = rd32(bytes, data_entry + 4);
+                    if (data_sz < 64 || data_sz > options.max_entry_bytes)
+                        continue;
+                    auto foff = rva_to_off(data_rva, data_sz);
+                    if (!foff) continue;
+                    std::vector<uint8_t> content(
+                        bytes.begin() + static_cast<long>(*foff),
+                        bytes.begin() + static_cast<long>(*foff + data_sz));
+                    std::string clean_lbl = sanitize_rsrc_label(
+                        name_lbl.empty() ? lbl : name_lbl);
+                    std::string ext =
+                        sniff_driver_resource_ext(content, lower(clean_lbl));
+                    if (ext.empty()) continue;
+                    if (ext == ".inf") has_inf = true;
+                    if (ext == ".sys") has_sys = true;
+                    std::string base_name = clean_lbl;
+                    if (!ends_with_ci(base_name, ext)) base_name += ext;
+                    std::string subdir =
+                        (ext == ".inf" || ext == ".sys" || ext == ".cat")
+                            ? "drivers/"
+                            : "payload/";
+                    std::string rel = subdir + base_name;
+                    int suffix = 1;
+                    while (!used_names.insert(lower(rel)).second) {
+                        rel = subdir + clean_lbl + "_" +
+                              std::to_string(++suffix) + ext;
+                    }
+                    files.push_back({std::move(rel), std::move(content)});
+                }
+            }
+        };
+    walk(rsrc_base, 0, "", "");
+    if (files.empty() || (!has_inf && !has_sys)) return false;
+    return write_cab_files(std::move(files),
+                           "Windows installer (PE embedded driver resources)",
+                           out_dir, options, result);
+}
+
 }  // namespace
 
 ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
@@ -1377,6 +1562,8 @@ ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
         if (extract_nsis(bytes, out_dir, options, result)) return result;
         if (extract_inno(bytes, out_dir, options, result)) return result;
         if (extract_cabs(bytes, out_dir, options, result)) return result;
+        if (extract_pe_resources(bytes, out_dir, options, result))
+            return result;
         result.supported = false;
         result.explanation =
             "Nothing was extracted and nothing was run. " +
@@ -1527,7 +1714,7 @@ ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
         if (ends_with_ci(name, ".inf")) by_dir[dir].first = true;
         if (ends_with_ci(name, ".sys")) by_dir[dir].second = true;
         if (ends_with_ci(name, ".zip") || ends_with_ci(name, ".exe") ||
-            ends_with_ci(name, ".msi"))
+            ends_with_ci(name, ".msi") || ends_with_ci(name, ".msm"))
             nested.push_back(name);
     }
     for (const auto& [dir, flags] : by_dir)

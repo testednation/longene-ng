@@ -26,4 +26,9 @@ struct SandboxResult {
 SandboxResult run_driver_sandboxed(const std::filesystem::path& sys_path,
                                    uint32_t timeout_ms = 10000);
 
+// Apply resource limits + seccomp filter to the current process.
+// Call after opening already-needed sockets/device fds and before
+// mapping or executing any vendor driver code (used by longene-host serve).
+bool enter_host_sandbox(uint32_t cpu_seconds = 0);
+
 }  // namespace longene

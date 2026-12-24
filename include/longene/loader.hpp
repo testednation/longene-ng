@@ -22,12 +22,40 @@
 
 namespace longene {
 
+class IUsbBackend;
+struct KmdfDriver;
+
 struct ImportRef {
     std::string dll;
     std::string name;  // empty for ordinal imports
     uint16_t ordinal = 0;
     bool resolved = false;
 };
+
+// Runtime bridge hooks shared between the built-in kernel shims and
+// DriverSession so IofCallDriver (URB submission), IoCreateDevice, and
+// WDFLDR/KMDF callbacks connect to real host state.
+void set_runtime_usb_backend(IUsbBackend* backend);
+IUsbBackend* get_runtime_usb_backend();
+void* get_runtime_last_device();
+void reset_runtime_driver_state();
+KmdfDriver* get_runtime_kmdf_driver();
+
+// Set the active KMDF request input/output buffers while dispatching a
+// KMDF EvtIoDeviceControl callback.
+struct ActiveKmdfIo {
+    uint32_t ioctl_code = 0;
+    std::vector<uint8_t>* input = nullptr;
+    std::vector<uint8_t>* output = nullptr;
+    int32_t completion_status = 0;
+    size_t completion_info = 0;
+    bool completed = false;
+};
+void set_active_kmdf_io(ActiveKmdfIo* io);
+void* get_registered_kmdf_ioctl_callback();
+void* get_registered_kmdf_device_add_callback();
+void* get_registered_kmdf_queue_handle();
+void* get_registered_kmdf_driver_handle();
 
 // Case-insensitive registry of shim functions drivers can import,
 // keyed by "dll!function" (e.g. "ntoskrnl.exe!ExAllocatePoolWithTag").
@@ -36,7 +64,7 @@ class ShimRegistry {
     void add(const std::string& dll, const std::string& name, void* address);
     void* find(const std::string& dll, const std::string& name) const;
     size_t size() const { return shims_.size(); }
-    // Built-in ntoskrnl/hal shims backed by the M1 kernel core.
+    // Built-in ntoskrnl/hal/usbd/wdfldr shims backed by the M1 kernel core.
     static ShimRegistry with_builtins();
 
   private:
@@ -63,7 +91,7 @@ class LoadedDriver {
     uint16_t machine() const { return machine_; }
     size_t tls_callbacks() const { return tls_callbacks_.size(); }
 
-    // Call DriverEntry(driver_object, registry_path) with the MS x64
+    // Call DriverEntry(driver_object, &unicode_registry_path) with the MS x64
     // ABI. x64 images on an x86_64 host only; returns the NTSTATUS the
     // driver returned, or nullopt if calling is not possible here.
     std::optional<int32_t> call_driver_entry(void* driver_object,

@@ -81,6 +81,52 @@ void test_loader() {
         rc = reinterpret_cast<Retrieve>(table[269])(
             globals, nullptr, 64, &buffer, &length);
         assert(rc == 0 && buffer && length == 64);
+
+        // Genuine 48-byte x64 WDF_BIND_INFO layout (FuncCount@28, FuncTable@32).
+        alignas(8) uint8_t info48[48] = {};
+        *reinterpret_cast<uint32_t*>(info48 + 0) = 48;
+        *reinterpret_cast<uint32_t*>(info48 + 16) = 1;
+        *reinterpret_cast<uint32_t*>(info48 + 20) = 15;
+        *reinterpret_cast<uint32_t*>(info48 + 28) = 444;
+        void* table48 = nullptr;
+        *reinterpret_cast<void**>(info48 + 32) = &table48;
+        void* globals48 = nullptr;
+        rc = reinterpret_cast<Bind>(bind)(nullptr, nullptr, info48, &globals48);
+        assert(rc == 0 && table48 && globals48);
+        auto** t48 = static_cast<void**>(table48);
+        assert(t48[201] != nullptr && t48[116] != nullptr);
+    }
+
+    // USBD.SYS clean-room shims + MmGetSystemRoutineAddress.
+    {
+        void* get_ver = shims.find("usbd.sys", "USBD_GetUSBDIVersion");
+        assert(get_ver);
+        uint32_t ver[2] = {};
+        using GetVerFn = __attribute__((ms_abi)) void (*)(uint32_t*);
+        reinterpret_cast<GetVerFn>(get_ver)(ver);
+        assert(ver[0] == 0x600 && ver[1] == 0x200);
+
+        void* parse_cfg =
+            shims.find("usbd.sys", "USBD_ParseConfigurationDescriptorEx");
+        assert(parse_cfg);
+        const uint8_t cfg[] = {
+            9, 2, 18, 0, 1, 1, 0, 0x80, 50,     // config descriptor (total 18)
+            9, 4, 0, 0, 2, 0xff, 0, 0, 0        // interface 0, class 0xff
+        };
+        using ParseCfgFn = __attribute__((ms_abi)) void* (*)(
+            const uint8_t*, const uint8_t*, int32_t, int32_t, int32_t, int32_t, int32_t);
+        void* iface = reinterpret_cast<ParseCfgFn>(parse_cfg)(
+            cfg, cfg, 0, 0, 0xff, -1, -1);
+        assert(iface == cfg + 9);
+
+        void* get_sym = shims.find("ntoskrnl.exe", "MmGetSystemRoutineAddress");
+        assert(get_sym);
+        char16_t fn_name[] = u"IoCreateDevice";
+        LONGENE_UNICODE_STRING us{28, 30, 0,
+                                  reinterpret_cast<uint16_t*>(fn_name)};
+        using GetSymFn =
+            __attribute__((ms_abi)) void* (*)(LONGENE_UNICODE_STRING*);
+        assert(reinterpret_cast<GetSymFn>(get_sym)(&us) != nullptr);
     }
     std::cout << "loader: ok (real .sys mapped, imports resolved, DriverEntry ran)\n";
 }

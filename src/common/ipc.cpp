@@ -47,21 +47,30 @@ std::vector<uint8_t> encode(const Message& message) {
     return out;
 }
 
+static constexpr uint16_t kRespRawPayload = 0;
+static constexpr uint16_t kRespWithMessage = 0x8000;
+
 std::vector<uint8_t> encode(const Response& response) {
-    // Response reuses the frame: type 0, ioctl_code carries NTSTATUS,
-    // payload is output bytes; message appended after a NUL separator
-    // only when present (kept simple and debuggable).
-    std::vector<uint8_t> payload = response.payload;
-    if (!response.message.empty()) {
-        payload.push_back(0);
-        payload.insert(payload.end(), response.message.begin(),
-                       response.message.end());
-    }
+    // Binary-safe response framing:
+    //   type == 0:      raw binary payload only (0x00 bytes preserved verbatim).
+    //   type == 0x8000: [uint32_t data_len][binary payload][UTF-8 message].
     Message frame;
-    frame.type = static_cast<MessageType>(0);
     frame.request_id = response.request_id;
     frame.ioctl_code = static_cast<uint32_t>(response.status);
-    frame.payload = payload;
+    if (response.message.empty()) {
+        frame.type = static_cast<MessageType>(kRespRawPayload);
+        frame.payload = response.payload;
+    } else {
+        frame.type = static_cast<MessageType>(kRespWithMessage);
+        uint32_t data_len = static_cast<uint32_t>(response.payload.size());
+        frame.payload.reserve(4 + response.payload.size() +
+                              response.message.size());
+        put_u32(frame.payload, data_len);
+        frame.payload.insert(frame.payload.end(), response.payload.begin(),
+                             response.payload.end());
+        frame.payload.insert(frame.payload.end(), response.message.begin(),
+                             response.message.end());
+    }
     return encode(frame);
 }
 
@@ -88,14 +97,17 @@ bool decode_response(const std::vector<uint8_t>& bytes, Response& out,
         return false;
     out.status = static_cast<NtStatus>(static_cast<int32_t>(code));
     const uint8_t* payload = bytes.data() + kHeaderSize;
-    size_t nul = payload_len;
-    for (size_t i = 0; i < payload_len; ++i)
-        if (payload[i] == 0) { nul = i; break; }
-    out.payload.assign(payload, payload + nul);
     out.message.clear();
-    if (nul < payload_len)
-        out.message.assign(reinterpret_cast<const char*>(payload + nul + 1),
-                           payload_len - nul - 1);
+    if (type == kRespWithMessage) {
+        if (payload_len < 4) return false;
+        uint32_t data_len = get_u32(payload);
+        if (4u + data_len > payload_len) return false;
+        out.payload.assign(payload + 4, payload + 4 + data_len);
+        out.message.assign(reinterpret_cast<const char*>(payload + 4 + data_len),
+                           payload_len - 4 - data_len);
+    } else {
+        out.payload.assign(payload, payload + payload_len);
+    }
     return true;
 }
 

@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ clang lld llvm mingw-w64 zlib1g-dev dpkg-dev
+
+      - name: Configure, build, and test (with synthdongle.sys)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build -j
+          bash ./tests/synthetic-drivers/build.sh /tmp/synthdongle-ci
+          LONGENE_TEST_SYS=/tmp/synthdongle-ci/synthdongle.sys ctest --test-dir build --output-on-failure -V
+
+      - name: Package versioned release artifacts
+        run: bash ./scripts/package.sh dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/longene-ng-${TAG}-* dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/longene-ng-${TAG}-* dist/SHA256SUMS.txt \
+              --title "Longene-ng ${TAG}" \
+              --generate-notes
+          fi

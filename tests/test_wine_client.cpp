@@ -28,7 +28,7 @@ void test_wine_client() {
     std::thread server([&] {
         int conn = accept(listener, nullptr, nullptr);
         assert(conn >= 0);
-        for (int i = 0; i < 2; ++i) {  // open + ioctl
+        for (int i = 0; i < 4; ++i) {  // open + ioctl + binary ioctl + close
             uint8_t header[20];
             size_t got = 0;
             while (got < sizeof(header)) {
@@ -53,8 +53,12 @@ void test_wine_client() {
                 message, [](const ipc::Message& m) {
                     ipc::Response r;
                     r.status = NtStatus::Success;
-                    if (m.type == ipc::MessageType::Ioctl)
-                        r.payload = {0x4c, 0x4f, 0x4e, 0x47};  // "LONG"
+                    if (m.type == ipc::MessageType::Ioctl) {
+                        if (m.ioctl_code == 0x222000)
+                            r.payload = {0x4c, 0x4f, 0x4e, 0x47};  // "LONG"
+                        else
+                            r.payload = {0x00, 0xde, 0xad, 0x00, 0xbe, 0xef};
+                    }
                     return r;
                 });
             auto wire = ipc::encode(response);
@@ -73,6 +77,18 @@ void test_wine_client() {
                                       out, sizeof(out), &returned);
     assert(status == 0);
     assert(returned == 4 && std::memcmp(out, "LONG", 4) == 0);
+
+    // Binary response with leading/embedded NUL bytes must not be truncated.
+    uint8_t bin_out[16] = {};
+    returned = 0;
+    status = longene_client_ioctl(handle, 0x222004, nullptr, 0,
+                                  bin_out, sizeof(bin_out), &returned);
+    const uint8_t expected[6] = {0x00, 0xde, 0xad, 0x00, 0xbe, 0xef};
+    assert(status == 0 && returned == 6 &&
+           std::memcmp(bin_out, expected, 6) == 0);
+    assert(longene_client_close_device(handle) == 0);
+    longene_client_disconnect();
+
     server.join();
     close(listener);
     std::filesystem::remove_all(dir);
