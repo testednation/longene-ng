@@ -3,13 +3,15 @@
 A modern C/C++ Windows driver compatibility layer for Linux, focused on
 legitimately owned licence dongles and industrial hardware.
 
-**Status: 3.5.0 — Real vendor DriverEntry + Wine shim DLL + persistent service-shim.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
+**Status: 3.6.0 — 32-bit Wine shim + WinUSB/HID shims + PCI/RemoteApp CLI.** See docs/WINE_GAPS.md and docs/STATUS.md. The IRP/PnP engine, kernel core
 (object manager, events/mutexes/semaphores, DPC queue, timers, IRQL,
 pool allocator with leak detection, MDLs), sandboxed `longene-host serve`,
 real Windows x64 `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims (proven on signed MARX,
-KEYLOK, and Guardant `.sys` drivers), `longene_wine.dll` Wine client shim,
-and persistent TCP `service-shim` work today, plus INF parsing, PE `.rsrc`/MSI/CAB/ZIP
-extraction, and hash-pinned driver store (`longenectl install` / `drivers`). See
+KEYLOK, and Guardant `.sys` drivers), 64-bit & 32-bit Wine client shims
+(`longene_wine.dll`, `longene_wine32.dll`, `winusb_longene.dll`, `hid_longene.dll`),
+persistent TCP `service-shim`, Tier 3 PCI/VFIO probe (`longenectl pci-probe`),
+Tier 4 RemoteApp `.rdp` generator (`longenectl vm rdp`), INF parsing,
+PE `.rsrc`/MSI/CAB/ZIP extraction, and hash-pinned driver store work today. See
 `docs/DESIGN.md` for the full design and `docs/ROADMAP.md` for milestones.
 
 ## New here? Start here
@@ -86,11 +88,13 @@ be present and answer for itself, exactly as on Windows.
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest release: Longene-ng 3.4.0: RemoteApp + Inno extraction
+## Latest release: Longene-ng 3.6.0: 32-bit Wine shim + WinUSB/HID shims + PCI/RemoteApp CLI
 
-Released 2026-12-20. [Release notes](https://gitlab.com/ibay770/longene-ng/-/releases/v3.4.0)
+Released 2026-12-24. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v3.6.0)
 
 Downloads:
-- [longene-ng-3.4.0.tar.gz](https://gitlab.com/-/project/90411621/uploads/3fef0a03639093ee01abcf50bddbb98b/longene-ng-3.4.0.tar.gz)
+- [longene-ng-v3.6.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v3.6.0/longene-ng-v3.6.0-linux-x86_64.tar.gz)
+- [longene-ng-v3.6.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v3.6.0/longene-ng-v3.6.0-linux-x86_64.deb)
+- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v3.6.0/SHA256SUMS.txt)
 
 <!-- latest-release:end -->

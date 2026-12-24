@@ -86,5 +86,50 @@ void test_urb() {
         iso.endpoint = 0x80;  // endpoint 0
         assert(!validate_urb(iso).ok());
     }
+
+    // Standardized WinUSB/HID Wine-shim IOCTL dispatcher against FakeUsbBackend.
+    {
+        FakeUsbBackend dfake;
+        dfake.queue({NtStatus::Success, {0x12, 0x01, 0x00, 0x02}});
+        dfake.queue({NtStatus::Success, {}});
+        dfake.queue({NtStatus::Success, {0xca, 0xfe}});
+        dfake.queue({NtStatus::Success, {}});
+        dfake.queue({NtStatus::Success, {}});
+        dfake.queue({NtStatus::Success, {0x05, 0x42}});
+
+        std::vector<uint8_t> out;
+        NtStatus st = NtStatus::NotSupported;
+        // WinUSB Control IN (8-byte setup packet, wLength=4).
+        std::vector<uint8_t> ctrl_in = {0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x04, 0x00};
+        assert(wine::dispatch_winusb_hid_ioctl(
+            dfake, wine::kIoctlWinUsbControl, ctrl_in, out, st));
+        assert(st == NtStatus::Success && out.size() == 4 && out[0] == 0x12);
+
+        // WinUSB WritePipe (ep 0x02 + payload).
+        assert(wine::dispatch_winusb_hid_ioctl(
+            dfake, wine::kIoctlWinUsbWritePipe, {0x02, 'A', 'B'}, out, st));
+        assert(st == NtStatus::Success);
+
+        // WinUSB ReadPipe (ep 0x82 + u32 len=16).
+        assert(wine::dispatch_winusb_hid_ioctl(
+            dfake, wine::kIoctlWinUsbReadPipe, {0x82, 16, 0, 0, 0}, out, st));
+        assert(st == NtStatus::Success && out.size() == 2 && out[0] == 0xca);
+
+        // WinUSB ResetPipe.
+        assert(wine::dispatch_winusb_hid_ioctl(
+            dfake, wine::kIoctlWinUsbResetPipe, {0x82}, out, st));
+        assert(st == NtStatus::Success);
+
+        // HID SetFeature + GetFeature.
+        assert(wine::dispatch_winusb_hid_ioctl(
+            dfake, wine::kIoctlHidSetFeature, {0x05, 0x42}, out, st));
+        assert(st == NtStatus::Success);
+        assert(wine::dispatch_winusb_hid_ioctl(
+            dfake, wine::kIoctlHidGetFeature, {0x05}, out, st));
+        assert(st == NtStatus::Success && out.size() >= 2 && out[1] == 0x42);
+
+        // Non-WinUSB/HID IOCTL is ignored (returns false).
+        assert(!wine::dispatch_winusb_hid_ioctl(dfake, 0x00220000u, {}, out, st));
+    }
     std::cout << "urb/wine-gaps: ok\n";
 }

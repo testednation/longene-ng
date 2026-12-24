@@ -31,4 +31,18 @@ std::vector<std::string> micro_vm_command(const std::string& windows_image,
                                           int memory_mb = 2048,
                                           int cpus = 2);
 
+// Tier 3 PCI/VFIO device probe (read-only sysfs scan).
+struct PciDevice {
+    std::string address;        // e.g. "0000:03:00.0"
+    uint16_t vendor_id = 0;
+    uint16_t device_id = 0;
+    uint32_t pci_class = 0;     // 24-bit class code
+    std::string driver;         // currently bound Linux driver, if any
+    std::string iommu_group;    // IOMMU group number, if present
+    bool vfio_bound = false;    // bound to vfio-pci
+};
+
+std::vector<PciDevice> enumerate_pci_sysfs(
+    const std::filesystem::path& sys_pci_root = "/sys/bus/pci/devices");
+
 }  // namespace longene

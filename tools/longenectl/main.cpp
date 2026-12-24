@@ -44,6 +44,7 @@ static void usage() {
         << "  longenectl demo     see a pretend dongle work, step by step (no hardware needed)\n"
         << "  longenectl software-dongle  plug in the pretend dongle for real programs to talk to\n"
         << "  longenectl probe    list plugged-in USB devices in plain language\n"
+        << "  longenectl pci-probe  list PCI devices + IOMMU/VFIO status (Tier 3)\n"
         << "  longenectl doctor   check this computer is ready, with fixes for anything missing\n"
         << "\nAdvanced commands:\n"
         << "  longenectl install <dir>   install a vendor driver folder (INF/.sys/.cat)\n"
@@ -51,7 +52,9 @@ static void usage() {
         << "  longenectl plan            what will happen for each plugged-in device\n"
         << "  longenectl check-installer <file>  will this dongle maker's installer work here?\n"
         << "  longenectl extract-installer <file> [--out <dir>] [--force]  unpack its driver payload (never runs it)\n"
-        << "  longenectl run <exe>       run a Windows program under Wine with device support\n"
+        << "  longenectl service-shim    list/test/proxy/supervise Windows licence services\n"
+        << "  longenectl vm plan|create|rdp  Tier 4 micro-VM provisioning & RemoteApp .rdp generator\n"
+        << "  longenectl run <exe>       run a Windows program under Wine with device support (64-bit & 32-bit)\n"
         << "  longenectl trace           record a problem report (coming in M2)\n"
         << "  longenectl --version\n";
 }
@@ -131,6 +134,30 @@ static int cmd_probe() {
     }
     std::cout << "\nTip: install a vendor driver with 'longenectl install <folder>', "
                  "(longenectl install).\n";
+    return 0;
+}
+
+static int cmd_pci_probe() {
+    auto devices = enumerate_pci_sysfs();
+    if (devices.empty()) {
+        std::cout << "No PCI devices found in /sys/bus/pci/devices\n";
+        return 0;
+    }
+    std::printf("%-14s %-10s %-8s %-18s %-6s %s\n",
+                "Address", "VID:DID", "Class", "Driver", "IOMMU", "Tier 3");
+    for (const auto& d : devices) {
+        char id[16], cls[12];
+        std::snprintf(id, sizeof(id), "%04x:%04x", d.vendor_id, d.device_id);
+        std::snprintf(cls, sizeof(cls), "0x%06x", d.pci_class);
+        const char* t3 = d.vfio_bound ? "vfio-ready"
+                         : !d.iommu_group.empty() ? "iommu-present"
+                                                  : "no-iommu";
+        std::printf("%-14s %-10s %-8s %-18s %-6s %s\n",
+                    d.address.c_str(), id, cls,
+                    d.driver.empty() ? "-" : d.driver.c_str(),
+                    d.iommu_group.empty() ? "-" : d.iommu_group.c_str(), t3);
+    }
+    std::cout << "\n" << check_tier3_readiness().summary << "\n";
     return 0;
 }
 
@@ -510,6 +537,47 @@ static int cmd_com_ports() {
 
 static int cmd_vm(int argc, char** argv) {
     std::string mode = argc > 2 ? argv[2] : "plan";
+    if (mode == "rdp") {
+        std::string app, host = "127.0.0.1", user = "Longene", out_file;
+        int port = 3389;
+        for (int i = 3; i + 1 < argc; i += 2) {
+            std::string key = argv[i], value = argv[i + 1];
+            if (key == "--app") app = value;
+            else if (key == "--host") host = value;
+            else if (key == "--port") port = std::stoi(value);
+            else if (key == "--user") user = value;
+            else if (key == "--out") out_file = value;
+        }
+        if (app.empty()) {
+            std::cout << "Usage: longenectl vm rdp --app '<C:\\Path\\App.exe>' "
+                         "[--host 127.0.0.1] [--port 3389] [--user Longene] "
+                         "[--out <file.rdp>]\n";
+            return 2;
+        }
+        auto rp = plan_remoteapp(app, host, port, user);
+        if (!rp.problem.empty()) {
+            std::cout << rp.problem << "\n";
+            return 1;
+        }
+        std::cout << "Tier 4 RemoteApp plan:\n";
+        for (size_t i = 0; i < rp.steps.size(); ++i)
+            std::cout << "  " << (i + 1) << ". " << rp.steps[i] << "\n";
+        std::cout << "FreeRDP command: ";
+        for (const auto& arg : rp.command) std::cout << arg << " ";
+        std::cout << "\n";
+        if (!out_file.empty()) {
+            std::ofstream out(out_file, std::ios::binary);
+            if (!out) {
+                std::cout << "Could not write " << out_file << "\n";
+                return 1;
+            }
+            out << rp.rdp_file;
+            std::cout << "Wrote RemoteApp profile to " << out_file << "\n";
+        } else {
+            std::cout << "\n--- .rdp profile ---\n" << rp.rdp_file;
+        }
+        return 0;
+    }
     std::string iso, disk;
     int disk_gb = 32;
     for (int i = 3; i + 1 < argc; i += 2) {
@@ -521,6 +589,8 @@ static int cmd_vm(int argc, char** argv) {
     if (iso.empty() || disk.empty()) {
         std::cout << "Usage: longenectl vm plan|create --iso <windows.iso> "
                      "--disk <disk.qcow2> [--size-gb 32]\n"
+                     "       longenectl vm rdp --app '<C:\\Path\\App.exe>' "
+                     "[--host 127.0.0.1] [--port 3389] [--out <file.rdp>]\n"
                      "Tier 4 uses your own licensed Windows ISO; "
                      "Longene-ng never\ndownloads or activates Windows.\n";
         return 2;
@@ -636,6 +706,7 @@ int main(int argc, char** argv) {
     if (cmd == "demo") return cmd_demo();
     if (cmd == "software-dongle") return cmd_software_dongle(argc, argv);
     if (cmd == "probe") return cmd_probe();
+    if (cmd == "pci-probe") return cmd_pci_probe();
     if (cmd == "doctor") return cmd_doctor();
     if (cmd == "drivers") return cmd_drivers();
     if (cmd == "plan") return cmd_plan();
@@ -672,14 +743,12 @@ int main(int argc, char** argv) {
             return q;
         };
 
-        // Locate sibling longene_wine.dll + longene_launcher.exe next to longenectl.
-        // Only inject the 64-bit Wine shim DLL when the target .exe is PE32+ (x64).
+        // Locate sibling Wine shim DLL + launcher next to longenectl.
+        // Auto-select 64-bit (PE32+) vs 32-bit (PE32) shim matching target .exe.
         fs::path self_dir;
         std::error_code ec;
         if (fs::path self = fs::read_symlink("/proc/self/exe", ec); !ec)
             self_dir = self.parent_path();
-        fs::path dll_path = self_dir / "longene_wine.dll";
-        fs::path launcher_path = self_dir / "longene_launcher.exe";
         bool target_is_x64 = true;
         {
             std::ifstream tf(argv[2], std::ios::binary);
@@ -692,10 +761,13 @@ int main(int argc, char** argv) {
                 if (pe.ok && !pe.info.is_pe32_plus) target_is_x64 = false;
             }
         }
-        bool have_shim = target_is_x64 && fs::exists(dll_path, ec) &&
-                         fs::exists(launcher_path, ec);
-        if (!target_is_x64)
-            std::cout << "Note: 32-bit Windows executable detected; launching directly under Wine.\n";
+        fs::path dll_path =
+            self_dir / (target_is_x64 ? "longene_wine.dll" : "longene_wine32.dll");
+        fs::path launcher_path =
+            self_dir / (target_is_x64 ? "longene_launcher.exe" : "longene_launcher32.exe");
+        bool have_shim = fs::exists(dll_path, ec) && fs::exists(launcher_path, ec);
+        if (!target_is_x64 && !have_shim)
+            std::cout << "Note: 32-bit Windows executable detected (32-bit shim not found); launching directly under Wine.\n";
 
         // Start a localhost-only TCP -> Unix-socket bridge while Wine runs so
         // longene_wine.dll (which runs under Windows Winsock) reaches longened.

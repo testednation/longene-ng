@@ -1,5 +1,8 @@
 #include "longene/tiers.hpp"
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 
 namespace fs = std::filesystem;
 namespace longene {
@@ -7,6 +10,16 @@ namespace {
 bool path_exists(const fs::path& p) {
     std::error_code ec;
     return fs::exists(p, ec);
+}
+std::string read_line(const fs::path& p) {
+    std::ifstream in(p);
+    std::string s;
+    std::getline(in, s);
+    return s;
+}
+uint32_t parse_hex(const std::string& s) {
+    if (s.empty()) return 0;
+    return static_cast<uint32_t>(std::strtoul(s.c_str(), nullptr, 16));
 }
 }  // namespace
 
@@ -66,6 +79,37 @@ std::vector<std::string> micro_vm_command(const std::string& windows_image,
             "-display", "none",
             "-serial", "none",
             "-monitor", "none"};
+}
+
+std::vector<PciDevice> enumerate_pci_sysfs(const fs::path& sys_pci_root) {
+    std::vector<PciDevice> out;
+    std::error_code ec;
+    if (!fs::is_directory(sys_pci_root, ec)) return out;
+    for (const auto& entry : fs::directory_iterator(sys_pci_root, ec)) {
+        fs::path dir = entry.path();
+        std::string vstr = read_line(dir / "vendor");
+        std::string dstr = read_line(dir / "device");
+        if (vstr.empty() || dstr.empty()) continue;
+        PciDevice dev;
+        dev.address = dir.filename().string();
+        dev.vendor_id = static_cast<uint16_t>(parse_hex(vstr));
+        dev.device_id = static_cast<uint16_t>(parse_hex(dstr));
+        dev.pci_class = parse_hex(read_line(dir / "class"));
+        fs::path drv_link = fs::read_symlink(dir / "driver", ec);
+        if (!ec) {
+            dev.driver = drv_link.filename().string();
+            dev.vfio_bound = (dev.driver == "vfio-pci");
+        }
+        ec.clear();
+        fs::path iommu_link = fs::read_symlink(dir / "iommu_group", ec);
+        if (!ec) dev.iommu_group = iommu_link.filename().string();
+        out.push_back(std::move(dev));
+    }
+    std::sort(out.begin(), out.end(),
+              [](const PciDevice& a, const PciDevice& b) {
+                  return a.address < b.address;
+              });
+    return out;
 }
 
 }  // namespace longene

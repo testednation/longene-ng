@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(longene-ng VERSION 3.5.0 LANGUAGES C CXX)
+project(longene-ng VERSION 3.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,9 +68,9 @@ target_link_libraries(longened PRIVATE longene_common)
 add_executable(longene-host host/main.cpp)
 target_link_libraries(longene-host PRIVATE longene_common)
 
-# Wine-side PE shim DLL + launcher: built automatically when mingw-w64 is present
-# so `longenectl run <app.exe>` transparently routes Win32 CreateFile/DeviceIoControl
-# calls from unmodified Windows programs to longened.
+# Wine-side PE shim DLLs + launchers (64-bit and 32-bit): built automatically
+# when mingw-w64 is present so `longenectl run <app.exe>` transparently routes
+# CreateFile/DeviceIoControl/WinUSB/HID calls to longened.
 find_program(LONGENE_MINGW64_GCC x86_64-w64-mingw32-gcc)
 if(LONGENE_MINGW64_GCC)
   add_custom_command(
@@ -79,7 +79,7 @@ if(LONGENE_MINGW64_GCC)
             ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_wine.c
             -o ${CMAKE_CURRENT_BINARY_DIR}/longene_wine.dll -lws2_32
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_wine.c
-    COMMENT "Building Wine client shim DLL (longene_wine.dll)"
+    COMMENT "Building 64-bit Wine client shim DLL (longene_wine.dll)"
   )
   add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher.exe
@@ -87,11 +87,53 @@ if(LONGENE_MINGW64_GCC)
             ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_launcher.c
             -o ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher.exe -lshell32
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_launcher.c
-    COMMENT "Building Wine client launcher (longene_launcher.exe)"
+    COMMENT "Building 64-bit Wine client launcher (longene_launcher.exe)"
+  )
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/winusb_longene.dll
+    COMMAND ${LONGENE_MINGW64_GCC} -O2 -Wall -Wextra -shared
+            ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/winusb_shim.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/winusb_longene.dll
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/winusb_shim.c
+    COMMENT "Building 64-bit WinUSB Wine shim DLL (winusb_longene.dll)"
+  )
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/hid_longene.dll
+    COMMAND ${LONGENE_MINGW64_GCC} -O2 -Wall -Wextra -shared
+            ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/hid_shim.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/hid_longene.dll
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/hid_shim.c
+    COMMENT "Building 64-bit HID Wine shim DLL (hid_longene.dll)"
   )
   add_custom_target(longene_wine_shim ALL
     DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/longene_wine.dll
             ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher.exe
+            ${CMAKE_CURRENT_BINARY_DIR}/winusb_longene.dll
+            ${CMAKE_CURRENT_BINARY_DIR}/hid_longene.dll
+  )
+endif()
+
+find_program(LONGENE_MINGW32_GCC i686-w64-mingw32-gcc)
+if(LONGENE_MINGW32_GCC)
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/longene_wine32.dll
+    COMMAND ${LONGENE_MINGW32_GCC} -O2 -Wall -Wextra -shared -Wl,--kill-at
+            ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_wine.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/longene_wine32.dll -lws2_32
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_wine.c
+    COMMENT "Building 32-bit Wine client shim DLL (longene_wine32.dll)"
+  )
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher32.exe
+    COMMAND ${LONGENE_MINGW32_GCC} -O2 -Wall -Wextra
+            ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_launcher.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher32.exe -lshell32
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/longene_launcher.c
+    COMMENT "Building 32-bit Wine client launcher (longene_launcher32.exe)"
+  )
+  add_custom_target(longene_wine_shim32 ALL
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/longene_wine32.dll
+            ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher32.exe
   )
 endif()
 
@@ -106,6 +148,14 @@ if(LONGENE_BUILD_TESTS)
 endif()
 
 install(TARGETS longenectl longened longene-host RUNTIME DESTINATION bin)
+install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/longene_wine.dll
+        ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher.exe
+        ${CMAKE_CURRENT_BINARY_DIR}/winusb_longene.dll
+        ${CMAKE_CURRENT_BINARY_DIR}/hid_longene.dll
+        ${CMAKE_CURRENT_BINARY_DIR}/longene_wine32.dll
+        ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher32.exe
+        DESTINATION bin OPTIONAL)
 install(FILES README.md LICENSES.md COPYING.LGPL-2.1 COPYING.GPL-2.0
         DESTINATION share/doc/longene-ng)
 install(DIRECTORY docs/ DESTINATION share/doc/longene-ng/docs

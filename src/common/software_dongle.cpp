@@ -96,6 +96,60 @@ ipc::Response SoftwareDongle::handle(const ipc::Message& message) {
             if (!open_)
                 return fail(NtStatus::InvalidHandle,
                             "open the device before sending it requests");
+            // Synthetic WinUSB/HID Wine-shim test endpoints (no vendor keys).
+            if (message.ioctl_code == 0x0022B000u /* HID_GET_ATTRIBUTES */) {
+                // Synthetic VID 0x1209, PID 0x4C4E ("LN"), Version 0x0360.
+                response.payload = {0x09, 0x12, 0x4e, 0x4c, 0x60, 0x03};
+                response.status = NtStatus::Success;
+                return response;
+            }
+            if (message.ioctl_code == 0x0022B014u /* HID_GET_STRING */) {
+                uint8_t kind = message.payload.empty() ? 0 : message.payload[0];
+                std::string s = (kind == 1) ? "Longene-ng"
+                                : (kind == 2) ? "Synthetic Dongle"
+                                              : serial_;
+                response.payload.assign(s.begin(), s.end());
+                response.status = NtStatus::Success;
+                return response;
+            }
+            if (message.ioctl_code == 0x0022B008u /* HID_SET_FEATURE */ ||
+                message.ioctl_code == 0x0022B010u /* HID_SET_OUTPUT */) {
+                last_hid_report_ = message.payload;
+                response.status = NtStatus::Success;
+                return response;
+            }
+            if (message.ioctl_code == 0x0022A008u /* WINUSB_WRITE_PIPE */) {
+                // First byte is PipeID; store the pipe data for ReadPipe echo.
+                if (message.payload.size() > 1) {
+                    last_hid_report_.assign(message.payload.begin() + 1,
+                                            message.payload.end());
+                } else {
+                    last_hid_report_.clear();
+                }
+                response.status = NtStatus::Success;
+                return response;
+            }
+            if (message.ioctl_code == 0x0022B004u /* HID_GET_FEATURE */ ||
+                message.ioctl_code == 0x0022B00Cu /* HID_GET_INPUT */ ||
+                message.ioctl_code == 0x0022A004u /* WINUSB_READ_PIPE */) {
+                if (!last_hid_report_.empty()) {
+                    response.payload = last_hid_report_;
+                } else {
+                    response.payload.assign(serial_.begin(), serial_.end());
+                }
+                response.status = NtStatus::Success;
+                return response;
+            }
+            if (message.ioctl_code == 0x0022A000u /* WINUSB_CONTROL */) {
+                response.payload.assign(serial_.begin(), serial_.end());
+                response.status = NtStatus::Success;
+                return response;
+            }
+            if (message.ioctl_code == 0x0022A00Cu /* WINUSB_RESET_PIPE */) {
+                last_hid_report_.clear();
+                response.status = NtStatus::Success;
+                return response;
+            }
             NtStatus st = engine_.device_io_control(
                 synthetic::kDevicePath, message.ioctl_code, message.payload,
                 response.payload, 64 * 1024);

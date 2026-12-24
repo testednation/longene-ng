@@ -63,4 +63,25 @@ struct TermiosSettings {
 std::optional<TermiosSettings> translate_dcb(const DcbConfig& dcb,
                                              std::string& error);
 
+// ---- Standardized WinUSB/HID Wine-shim IPC IOCTL opcodes ----
+inline constexpr uint32_t kIoctlWinUsbControl = 0x0022A000u;
+inline constexpr uint32_t kIoctlWinUsbReadPipe = 0x0022A004u;
+inline constexpr uint32_t kIoctlWinUsbWritePipe = 0x0022A008u;
+inline constexpr uint32_t kIoctlWinUsbResetPipe = 0x0022A00Cu;
+inline constexpr uint32_t kIoctlHidGetAttributes = 0x0022B000u;
+inline constexpr uint32_t kIoctlHidGetFeature = 0x0022B004u;
+inline constexpr uint32_t kIoctlHidSetFeature = 0x0022B008u;
+inline constexpr uint32_t kIoctlHidGetInput = 0x0022B00Cu;
+inline constexpr uint32_t kIoctlHidSetOutput = 0x0022B010u;
+inline constexpr uint32_t kIoctlHidGetString = 0x0022B014u;
+
+bool is_winusb_or_hid_ioctl(uint32_t code);
+
+// Dispatch a WinUSB or HID Wine-shim IOCTL against an IUsbBackend.
+// Returns true if code was handled.
+bool dispatch_winusb_hid_ioctl(IUsbBackend& backend, uint32_t code,
+                               const std::vector<uint8_t>& input,
+                               std::vector<uint8_t>& output,
+                               NtStatus& out_status);
+
 }  // namespace longene::wine

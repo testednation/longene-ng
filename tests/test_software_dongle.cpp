@@ -69,6 +69,40 @@ void test_software_dongle() {
     server.join();
     assert(serve_error.empty());
     assert(served.ioctls_seen() == 2);
+
+    // Synthetic WinUSB/HID Wine-shim endpoints on SoftwareDongle.
+    {
+        SoftwareDongle hd("HID-0001");
+        assert(hd.plug_in() == NtStatus::Success);
+        ipc::Message o{ipc::MessageType::OpenDevice, 1, 0, {}};
+        std::string dev = R"(\\.\SyntheticDongle)";
+        o.payload.assign(dev.begin(), dev.end());
+        assert(hd.handle(o).status == NtStatus::Success);
+
+        auto attr = hd.handle({ipc::MessageType::Ioctl, 2, 0x0022B000u, {}});
+        assert(attr.status == NtStatus::Success && attr.payload.size() == 6);
+        assert(attr.payload[0] == 0x09 && attr.payload[1] == 0x12);
+
+        auto mfg = hd.handle({ipc::MessageType::Ioctl, 3, 0x0022B014u, {1}});
+        assert(mfg.status == NtStatus::Success &&
+               std::string(mfg.payload.begin(), mfg.payload.end()) == "Longene-ng");
+
+        assert(hd.handle({ipc::MessageType::Ioctl, 4, 0x0022B008u, {0x07, 'H', 'I', 'D'}}).status ==
+               NtStatus::Success);
+        auto feat = hd.handle({ipc::MessageType::Ioctl, 5, 0x0022B004u, {0x07}});
+        assert(feat.status == NtStatus::Success && feat.payload.size() == 4 &&
+               feat.payload[1] == 'H');
+
+        assert(hd.handle({ipc::MessageType::Ioctl, 6, 0x0022A008u, {0x01, 'P', 'I', 'P', 'E'}}).status ==
+               NtStatus::Success);
+        auto pr = hd.handle({ipc::MessageType::Ioctl, 7, 0x0022A004u, {0x81, 16, 0, 0, 0}});
+        assert(pr.status == NtStatus::Success &&
+               std::string(pr.payload.begin(), pr.payload.end()) == "PIPE");
+
+        assert(hd.handle({ipc::MessageType::Ioctl, 8, 0x0022A00Cu, {0x81}}).status ==
+               NtStatus::Success);
+    }
+
     fs::remove_all(dir);
     std::cout << "software-dongle: ok\n";
 }

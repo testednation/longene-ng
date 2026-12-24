@@ -28,6 +28,31 @@ void test_tiers() {
         if (arg.find("accel=kvm") != std::string::npos) has_kvm = true;
     }
     assert(has_usb && has_kvm);
+
+    // Tier 3 PCI/VFIO sysfs enumeration test.
+    auto pci_root = base / "sys/bus/pci/devices";
+    auto dev0 = pci_root / "0000:03:00.0";
+    auto drv0 = base / "sys/bus/pci/drivers/vfio-pci";
+    auto grp0 = base / "sys/kernel/iommu_groups/12";
+    fs::create_directories(dev0);
+    fs::create_directories(drv0);
+    fs::create_directories(grp0);
+    { std::ofstream(dev0 / "vendor") << "0x1093\n"; }
+    { std::ofstream(dev0 / "device") << "0x70b8\n"; }
+    { std::ofstream(dev0 / "class") << "0xff0000\n"; }
+    fs::create_directory_symlink(drv0, dev0 / "driver");
+    fs::create_directory_symlink(grp0, dev0 / "iommu_group");
+
+    auto devs = enumerate_pci_sysfs(pci_root);
+    assert(devs.size() == 1);
+    assert(devs[0].address == "0000:03:00.0");
+    assert(devs[0].vendor_id == 0x1093);
+    assert(devs[0].device_id == 0x70b8);
+    assert(devs[0].pci_class == 0xff0000);
+    assert(devs[0].driver == "vfio-pci");
+    assert(devs[0].iommu_group == "12");
+    assert(devs[0].vfio_bound);
+
     fs::remove_all(base);
     std::cout << "tiers: ok\n";
 }

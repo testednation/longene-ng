@@ -39,6 +39,7 @@ class SoftwareDongle {
     IrpEngine engine_;
     bool plugged_in_ = false;
     bool open_ = false;
+    std::vector<uint8_t> last_hid_report_;
 };
 
 // Serve a software dongle on a Unix socket. Blocks until

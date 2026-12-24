@@ -114,4 +114,93 @@ std::optional<TermiosSettings> translate_dcb(const DcbConfig& dcb,
     return out;
 }
 
+bool is_winusb_or_hid_ioctl(uint32_t code) {
+    return (code >= kIoctlWinUsbControl && code <= kIoctlWinUsbResetPipe) ||
+           (code >= kIoctlHidGetAttributes && code <= kIoctlHidGetString);
+}
+
+bool dispatch_winusb_hid_ioctl(IUsbBackend& backend, uint32_t code,
+                               const std::vector<uint8_t>& input,
+                               std::vector<uint8_t>& output,
+                               NtStatus& out_status) {
+    if (!is_winusb_or_hid_ioctl(code)) return false;
+    WinUsb winusb(backend);
+    output.clear();
+    if (code == kIoctlWinUsbControl) {
+        if (input.size() < 8) {
+            out_status = NtStatus::InvalidParameter;
+            return true;
+        }
+        uint8_t req_type = input[0], req = input[1];
+        uint16_t val = static_cast<uint16_t>(input[2] | (input[3] << 8));
+        uint16_t idx = static_cast<uint16_t>(input[4] | (input[5] << 8));
+        uint16_t len = static_cast<uint16_t>(input[6] | (input[7] << 8));
+        std::vector<uint8_t> buf;
+        if (req_type & 0x80)
+            buf.resize(len, 0);
+        else
+            buf.assign(input.begin() + 8, input.end());
+        auto res = winusb.control_transfer(req_type, req, val, idx, buf);
+        out_status = res.status;
+        if (res.ok() && (req_type & 0x80)) output = std::move(buf);
+        return true;
+    }
+    if (code == kIoctlWinUsbReadPipe) {
+        if (input.size() < 5) {
+            out_status = NtStatus::InvalidParameter;
+            return true;
+        }
+        uint8_t ep = input[0];
+        uint32_t want = static_cast<uint32_t>(
+            input[1] | (input[2] << 8) | (input[3] << 16) | (input[4] << 24));
+        if (want > 65536) want = 65536;
+        std::vector<uint8_t> buf(want, 0);
+        auto res = winusb.read_pipe(ep, buf);
+        out_status = res.status;
+        if (res.ok()) output = std::move(buf);
+        return true;
+    }
+    if (code == kIoctlWinUsbWritePipe) {
+        if (input.empty()) {
+            out_status = NtStatus::InvalidParameter;
+            return true;
+        }
+        uint8_t ep = input[0];
+        std::vector<uint8_t> data(input.begin() + 1, input.end());
+        auto res = winusb.write_pipe(ep, data);
+        out_status = res.status;
+        return true;
+    }
+    if (code == kIoctlWinUsbResetPipe) {
+        if (input.empty()) {
+            out_status = NtStatus::InvalidParameter;
+            return true;
+        }
+        auto res = winusb.reset_pipe(input[0]);
+        out_status = res.status;
+        return true;
+    }
+    if (code == kIoctlHidGetFeature || code == kIoctlHidGetInput) {
+        uint8_t report_id = input.empty() ? 0 : input[0];
+        uint8_t rtype = (code == kIoctlHidGetFeature) ? 3 : 1;
+        std::vector<uint8_t> buf(64, 0);
+        auto res = hid_get_report(backend, rtype, report_id, buf);
+        out_status = res.status;
+        if (res.ok()) output = std::move(buf);
+        return true;
+    }
+    if (code == kIoctlHidSetFeature || code == kIoctlHidSetOutput) {
+        if (input.empty()) {
+            out_status = NtStatus::InvalidParameter;
+            return true;
+        }
+        uint8_t rtype = (code == kIoctlHidSetFeature) ? 3 : 2;
+        auto res = hid_set_report(backend, rtype, input[0], input);
+        out_status = res.status;
+        return true;
+    }
+    out_status = NtStatus::NotSupported;
+    return true;
+}
+
 }  // namespace longene::wine

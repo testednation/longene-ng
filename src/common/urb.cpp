@@ -68,7 +68,7 @@ UrbResult FakeUsbBackend::submit(Urb& urb) {
         if (!urb.short_packet_ok && n < urb.buffer.size())
             return UrbResult{NtStatus::InvalidParameter, n,
                              "device sent less data than expected"};
-        std::memcpy(urb.buffer.data(), response.in_data.data(), n);
+        if (n > 0) std::memcpy(urb.buffer.data(), response.in_data.data(), n);
         return UrbResult{NtStatus::Success, n, ""};
     }
     return UrbResult{NtStatus::Success, urb.buffer.size(), ""};

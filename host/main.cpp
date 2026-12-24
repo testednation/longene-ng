@@ -6,6 +6,7 @@
 #include "longene/host_ipc.hpp"
 #include "longene/sandbox.hpp"
 #include "longene/usbfs.hpp"
+#include "longene/wine_gaps.hpp"
 #include "longene/version.hpp"
 #include "../headers/longene/driver_abi.h"
 #include <fstream>
@@ -141,11 +142,19 @@ static int cmd_serve(const char* path, const char* socket_path,
                 response.status = r.status;
                 response.message = r.message;
             } else if (message.type == longene::ipc::MessageType::Ioctl) {
-                auto result = session->ioctl(message.ioctl_code,
-                                             message.payload);
-                response.status = result.status;
-                response.payload = result.output;
-                response.message = result.message;
+                if (usb_backend &&
+                    longene::wine::dispatch_winusb_hid_ioctl(
+                        *usb_backend, message.ioctl_code, message.payload,
+                        response.payload, response.status)) {
+                    if (response.status != longene::NtStatus::Success)
+                        response.message = longene::status_explain(response.status);
+                } else {
+                    auto result = session->ioctl(message.ioctl_code,
+                                                 message.payload);
+                    response.status = result.status;
+                    response.payload = result.output;
+                    response.message = result.message;
+                }
             } else {
                 response.status = longene::NtStatus::Success;
             }
