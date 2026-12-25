@@ -215,6 +215,8 @@ install(FILES packaging/plugwine.desktop packaging/longene-gui.desktop
         DESTINATION share/applications)
 install(FILES packaging/plugwine.svg packaging/longene-ng.svg
         DESTINATION share/icons/hicolor/scalable/apps)
+install(FILES packaging/plugwine.png
+        DESTINATION share/icons/hicolor/256x256/apps)
 
 # Beginner packages: `cmake --build build --target package` makes a
 # .tar.gz everywhere and a .deb where dpkg is available.

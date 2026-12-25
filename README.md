@@ -1,41 +1,60 @@
-# PlugWine *(powered by Longene-ng)*
+<p align="center">
+  <img src="packaging/plugwine.png" alt="PlugWine Icon" width="112" height="112" />
+</p>
 
-**Plug Windows USB dongles, software keys, and industrial hardware straight into Linux — with one click.**
+<h1 align="center">PlugWine</h1>
 
-**Status: 4.0.0 — PlugWine.** See [`docs/HOW_TO_USE.md`](docs/HOW_TO_USE.md), [`docs/WINE_GAPS.md`](docs/WINE_GAPS.md), and [`docs/STATUS.md`](docs/STATUS.md).
+<p align="center">
+  <strong>Plug Windows USB dongles, software keys, and industrial hardware straight into Linux — in one click.</strong><br/>
+  <em>Powered by Longene-ng · Native 64-bit (<code>x86_64</code>) &amp; 32-bit (<code>i386</code>) Linux · Zero kernel blobs</em>
+</p>
 
-![PlugWine 1-Click Beginner GUI](screenshots/gui-home.png)
-*Built-in 1-click beginner GUI (`plugwine` / `longenectl gui`) — install Wine inline if missing, fix USB permissions in one click, browse & save Windows apps with desktop shortcuts, bridge live licence services, drag-and-drop vendor installers safely, and export sanitized support reports.*
+<p align="center">
+  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.0.0">Download v4.0.0</a> ·
+  <a href="docs/HOW_TO_USE.md">How to Use</a> ·
+  <a href="docs/BEGINNERS.md">Beginner Guide</a> ·
+  <a href="docs/WINE_GAPS.md">Wine Gaps Status</a>
+</p>
 
-## What PlugWine Closes for Wine & Linux Users
+---
 
-- **1-Click Beginner GUI & Desktop App** (`plugwine` / `longenectl gui`): built-in visual `.exe` file picker, **My Saved Apps** library with 1-click Linux Applications Menu shortcuts, live USB hot-plug auto-refresh, 1-click **Fix USB Permissions** (`udev` + `uaccess`), inline **Wine installer** (distro package manager OR passwordless portable Wine), Smart Card (**PC/SC CCID**) detection & setup, Tier 4 Micro-VM / `.rdp` planner, and 1-click sanitized support report (`plugwine trace`).
-- **Full 64-bit & 32-bit Wine Device Shims**:
-  - `longene_wine{,32}.dll` + `longene_launcher{,32}.exe`: `CreateFileA/W` + `DeviceIoControl` over localhost IPC.
-  - `winusb_longene{,32}.dll` & `hid_longene{,32}.dll`: WinUSB & HID control/pipe/report shims.
-  - `setupapi_longene{,32}.dll`: `SetupDiGetClassDevs` / `SetupDiEnumDeviceInterfaces` / `SetupDiGetDeviceInterfaceDetail` / `SetupDiGetDeviceRegistryProperty` device-interface discovery backed by `longened` — automatically wired with `--bridge-dlls`.
-- **Sandboxed Windows `.sys` Driver Hosting (64-bit `PE32+` & 32-bit `PE32`)**: 100+ `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims inside a seccomp sandbox (proven on 8 signed commercial `.sys` drivers across MARX, KEYLOK, Guardant, WIBU WibuKey, and Thales Sentinel LDK; native `i386` 32-bit `.sys` execution included).
-- **Safe Zero-Execution Driver Unpacker**: unpacks ZIP, Authenticode SFX ZIP (`SZDD` `.sy_` auto-expansion), MSI/MSM, CAB, PE `.rsrc`, NSIS, Inno, and safe fallback `7z`/`cabextract`/`innoextract` without ever running untrusted vendor setup code.
-- **Commercial Software-Dongle & Licence Service Bridge**: persistent TCP proxy + Wine service supervisor proven live with WIBU CodeMeter 9.10b, Guardant Control Center 4.6.0, WibuKey WkSvLin 6.70, and MARX CBIOS Server.
-- **Tier 3 VFIO & Tier 4 KVM Micro-VM**: PCI BAR/DMA/IRQ data path (`plugwine pci-probe`) and seamless RemoteApp `.rdp` generator (`plugwine vm rdp`).
+<p align="center">
+  <img src="screenshots/gui-home.png" alt="PlugWine 1-Click Beginner GUI" width="900" />
+</p>
+
+*The built-in zero-dependency 1-click GUI (`plugwine`) — install Wine inline if missing, fix USB permissions in one click, browse &amp; save Windows apps with desktop shortcuts, bridge live licence services, safely unpack vendor driver installers, and export sanitized support reports.*
 
 ## Quick Start (No Terminal Needed)
 
-1. **Universal single-file runner** (any 64-bit Linux distro): download `PlugWine-v4.0.0-x86_64.run`, mark executable, and double-click (or run `./PlugWine-v4.0.0-x86_64.run`).
-2. **Debian / Ubuntu `.deb`**: `sudo apt install ./plugwine-v4.0.0-linux-x86_64.deb`, then click **PlugWine** in your Applications Menu.
+1. **Universal single-file runner** (any 64-bit Linux distro):
+   Download [`PlugWine-v4.0.0-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.0.0/PlugWine-v4.0.0-x86_64.run), make it executable, and run or double-click it:
+   ```bash
+   chmod +x PlugWine-v4.0.0-x86_64.run && ./PlugWine-v4.0.0-x86_64.run
+   ```
+2. **Debian / Ubuntu `.deb`** (adds **PlugWine** to your Applications Menu):
+   ```bash
+   sudo apt install ./plugwine-v4.0.0-linux-x86_64.deb
+   ```
+3. **Terminal / Power Users**:
+   ```bash
+   plugwine                          # open the 1-click GUI
+   plugwine install-wine --portable  # download portable Wine inline (no password needed)
+   plugwine fix-usb                  # install USB dongle & serial udev permissions
+   plugwine trace --out report.txt   # export a sanitized diagnostic report
+   plugwine run --bridge-dlls App.exe
+   ```
 
-Or from the terminal:
+## What PlugWine Does
 
-```bash
-plugwine                         # open the 1-click GUI
-plugwine install-wine --portable # download portable Wine (no password needed)
-plugwine fix-usb                 # install USB dongle & serial udev permissions
-plugwine trace                   # generate a sanitized diagnostic report
-plugwine run --bridge-dlls App.exe
-```
-
-- **How to Use Guide**: [`docs/HOW_TO_USE.md`](docs/HOW_TO_USE.md)
-- **Beginner Guide**: [`docs/BEGINNERS.md`](docs/BEGINNERS.md)
+- **1-Click Beginner GUI (`plugwine`)**: visual `.exe` file picker, **My Saved Apps** library with 1-click Linux Applications Menu shortcuts, live USB hot-plug auto-refresh, 1-click **Fix USB Permissions**, inline **Wine installer** (distro package manager or passwordless portable Wine), **Smart Card (PC/SC CCID)** detection & setup, Tier 4 Micro-VM / `.rdp` planner, and 1-click sanitized support reports.
+- **64-bit & 32-bit Wine Hardware Shims**:
+  - `longene_wine{,32}.dll` + `longene_launcher{,32}.exe`: `CreateFileA/W` + `DeviceIoControl` over localhost IPC.
+  - `winusb_longene{,32}.dll` & `hid_longene{,32}.dll`: WinUSB & HID control/pipe/report shims.
+  - `setupapi_longene{,32}.dll`: `SetupDiGetClassDevs` / `SetupDiEnumDeviceInterfaces` / `SetupDiGetDeviceInterfaceDetail` device-interface discovery backed by `longened` (target-process-only hooking so Wine system daemons stay clean).
+- **Sandboxed Windows `.sys` Driver Hosting (64-bit `PE32+` & 32-bit `PE32`)**: 100+ `ntoskrnl`/`HAL`/`USBD`/`KMDF` shims inside a seccomp sandbox (proven on 8 signed commercial `.sys` drivers across MARX, KEYLOK, Guardant, WIBU WibuKey, and Thales Sentinel LDK, plus native `i386` 32-bit `.sys` execution).
+- **Zero-Execution Driver Unpacker**: safely unpacks ZIP, Authenticode SFX ZIP (`SZDD` `.sy_` auto-expansion), MSI/MSM, CAB, PE `.rsrc`, NSIS, Inno, and fallback `7z`/`cabextract`/`innoextract` archives without ever running untrusted vendor setup code.
+- **Commercial Software-Dongle & Licence Service Bridge**: persistent TCP proxy + Wine service supervisor proven live with WIBU CodeMeter 9.10b, Guardant Control Center 4.6.0, WibuKey WkSvLin 6.70, and MARX CBIOS Server.
+- **Tier 3 VFIO & Tier 4 KVM Micro-VM**: PCI BAR/DMA/IRQ data path (`plugwine pci-probe`) and seamless RemoteApp `.rdp` generator (`plugwine vm rdp`).
 
 ## Build From Source
 
@@ -52,14 +71,11 @@ cmake -S . -B build-asan -DLONGENE_SANITIZERS=ON
 cmake --build build-asan -j && ctest --test-dir build-asan
 ```
 
-## Non-goals
+## Non-Goals
 
-No dongle emulation, no licence-response synthesis, no patching out
-licence checks, no kernel anti-cheat/DRM support, and no loading
-arbitrary `.sys` files into the Linux kernel. The physical or legitimately
-licensed device must be present and answer for itself, exactly as on Windows.
+No dongle emulation, no licence-response synthesis, no patching out licence checks, no kernel anti-cheat/DRM support, and no loading arbitrary `.sys` files into the Linux kernel. The physical or legitimately licensed device must be present and answer for itself, exactly as on Windows.
 
-## Layout
+## Repository Layout
 
 | Path | Contents |
 |---|---|
@@ -71,11 +87,11 @@ licensed device must be present and answer for itself, exactly as on Windows.
 | `vm/` | Tier 4 micro-VM & RemoteApp `.rdp` provisioning |
 | `tools/` | `longenectl` CLI + `plugwine` 1-click wrapper |
 | `include/`, `src/common/` | Shared C++23 library (GUI, Wine/USB installers, App Library, Trace, PE/INF/IRP) |
-| `headers/` | Clean-room Windows driver ABI headers |
+| `packaging/` | Icons (`plugwine.png`, `plugwine.svg`), `.desktop` launcher, udev & systemd units |
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest release: PlugWine 4.0.0 (powered by Longene-ng)
+## Latest Release: PlugWine 4.0.0 *(powered by Longene-ng)*
 
 Released 2026-12-24. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.0.0)
 
