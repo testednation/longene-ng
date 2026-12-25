@@ -1,12 +1,14 @@
 #include "longene/gui.hpp"
 
 #include "longene/app_library.hpp"
+#include "longene/bottles.hpp"
 #include "longene/broker.hpp"
 #include "longene/classify.hpp"
 #include "longene/compat.hpp"
 #include "longene/hw_backends.hpp"
 #include "longene/installer.hpp"
 #include "longene/irp.hpp"
+#include "longene/msix.hpp"
 #include "longene/net_relay.hpp"
 #include "longene/service_shim.hpp"
 #include "longene/software_dongle.hpp"
@@ -18,6 +20,7 @@
 #include "longene/usb_setup.hpp"
 #include "longene/version.hpp"
 #include "longene/vm.hpp"
+#include "longene/webview2.hpp"
 #include "longene/wine_installer.hpp"
 
 #include <algorithm>
@@ -767,19 +770,21 @@ const char* kGuiHtml = R"HTML(<!doctype html>
       <div id="usb-list" class="list"></div>
     </section>
 
-    <!-- Step 2: Drivers OR Licence Services -->
+    <!-- Step 2: Drivers, Licence Services, App Bottles & MSIX Unpacker -->
     <section class="card" id="card-setup">
       <div>
         <div class="step-label">Step 2</div>
-        <h2>Drivers &amp; Software-Key Services</h2>
+        <h2>Services, Drivers, Bottles &amp; MSIX</h2>
       </div>
       <div class="tabs" role="tablist">
         <button id="tab-services" class="tab active" type="button" role="tab">Licence Services</button>
-        <button id="tab-drivers" class="tab" type="button" role="tab">Install Driver File</button>
+        <button id="tab-drivers" class="tab" type="button" role="tab">Driver File</button>
+        <button id="tab-bottles" class="tab" type="button" role="tab">App Bottles</button>
+        <button id="tab-msix" class="tab" type="button" role="tab">MSIX / AppX</button>
       </div>
 
       <div id="pane-services">
-        <p class="card-desc" style="margin-bottom:10px;">Live software-dongle &amp; network licence servers detected on this computer (CodeMeter, Guardant, Sentinel, WibuKey, MARX).</p>
+        <p class="card-desc" style="margin-bottom:10px;">Live software-dongle &amp; network licence servers detected on this computer (CodeMeter, Guardant, Sentinel, WibuKey, MARX, FlexNet, iLok).</p>
         <div id="services-list" class="list"></div>
         <div id="service-feedback" class="feedback" style="margin-top:10px;"></div>
       </div>
@@ -793,6 +798,34 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         </div>
         <div id="driver-feedback" class="feedback" style="margin-top:10px;"></div>
         <div id="drivers-list" class="list" style="margin-top:10px;"></div>
+      </div>
+
+      <div id="pane-bottles" style="display:none;">
+        <p class="card-desc" style="margin-bottom:10px;">Create isolated per-app Wine bottles with curated recipes (Quicken/WebView2 fix, CAD/DXVK, Creative/MSIX, Pro-Audio ASIO, Industrial/PLC).</p>
+        <div class="input-row">
+          <input id="bottle-name" type="text" placeholder="Bottle name (e.g. Quicken or SolidEdge)">
+          <select id="bottle-recipe" style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--ink);font-size:13px;">
+            <option value="finance-quicken">Finance (Quicken / QuickBooks + WebView2 Fix)</option>
+            <option value="cad-solidworks">CAD (SOLIDWORKS / Solid Edge + DXVK + WebView2)</option>
+            <option value="creative-affinity">Creative / MSIX (Affinity V2 + DXVK)</option>
+            <option value="audio-daw">Pro Audio DAW (WineASIO + iLok/eLicenser)</option>
+            <option value="industrial-plc">Industrial / PLC / USB Dongle</option>
+            <option value="legacy-32bit">Legacy 32-Bit Windows 7 App</option>
+          </select>
+          <button id="btn-create-bottle" class="primary sm" type="button">Create Bottle</button>
+        </div>
+        <div id="bottle-feedback" class="feedback" style="margin-top:10px;"></div>
+        <div id="bottles-list" class="list" style="margin-top:10px;"></div>
+      </div>
+
+      <div id="pane-msix" style="display:none;">
+        <p class="card-desc" style="margin-bottom:10px;">Drop any Windows Store / Windows App SDK <code>.msix</code> or <code>.appx</code> package (like Affinity V2). PlugWine unpacks it safely without Microsoft Store and adds the app to My Apps.</p>
+        <div id="msix-dropzone" class="dropzone" tabindex="0">
+          <strong>Click or drop an .msix or .appx package here</strong>
+          <span>Parses AppxManifest.xml &amp; registers runnable .exe entry points automatically</span>
+          <input id="msix-input" type="file" style="display:none" accept=".msix,.appx,.zip">
+        </div>
+        <div id="msix-feedback" class="feedback" style="margin-top:10px;"></div>
       </div>
     </section>
 
@@ -824,7 +857,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     <section class="card wide adv-only" id="card-advanced">
       <div>
         <div class="step-label">Advanced Tools</div>
-        <h2>Runtime, LAN Discovery, Live I/O &amp; Micro-VM Fallback</h2>
+        <h2>Runtime, WebView2 Fix, LAN Discovery, Live I/O &amp; Turnkey Micro-VM</h2>
       </div>
       <div class="adv-row">
         <span>Wine runtime: <code id="wine-path-info">Checking...</code></span>
@@ -835,6 +868,14 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         <span id="hw-ports-info" class="pill">HID/LPT: 0</span>
       </div>
       <div class="adv-row">
+        <span id="webview2-info">WebView2 Wine fix (black login screens): Checking...</span>
+        <button id="btn-fix-webview2" class="secondary sm" type="button">1-Click Fix WebView2</button>
+      </div>
+      <div class="adv-row">
+        <span id="audio-info">Pro-Audio ASIO (PipeWire / WineASIO): Checking...</span>
+        <span id="vm-host-info" class="pill">Tier 4 VM: Checking...</span>
+      </div>
+      <div class="adv-row">
         <span id="ccid-info">Smart Card (PC/SC CCID): Checking...</span>
         <div class="btn-row">
           <button id="btn-fix-usb-adv" class="secondary sm" type="button">Fix USB Permissions</button>
@@ -842,7 +883,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         </div>
       </div>
       <div class="adv-row" style="flex-direction:column;align-items:stretch;">
-        <strong style="color:var(--ink);">LAN Licence Server Auto-Discovery (Sentinel, CodeMeter, Guardant, WibuKey, MARX)</strong>
+        <strong style="color:var(--ink);">LAN Licence Server Auto-Discovery (Sentinel, CodeMeter, Guardant, WibuKey, MARX, FlexNet)</strong>
         <div class="input-row">
           <input id="lan-host" type="text" placeholder="Optional server IP or hostname (e.g. 192.168.1.50)">
           <button id="btn-scan-lan" class="secondary sm" type="button">Scan Licence Servers</button>
@@ -857,15 +898,17 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         <div id="activity-log" class="feedback show" style="font-family:ui-monospace,monospace;font-size:12px;max-height:130px;overflow:auto;">No I/O activity yet. Turn on the Practice Dongle or run 1-Click Quick Test.</div>
       </div>
       <div class="adv-row" style="flex-direction:column;align-items:stretch;">
-        <strong style="color:var(--ink);">Tier 4 Micro-VM &amp; Seamless RemoteApp Planner (for kernel-filter / anti-tamper drivers)</strong>
+        <strong style="color:var(--ink);">Turnkey Tier 4 Micro-VM &amp; Seamless RemoteApp (Office 365, Adobe CC, Visual Studio, Revit, kernel drivers)</strong>
         <div class="input-row">
           <input id="vm-iso" type="text" placeholder="/path/to/Windows.iso">
           <input id="vm-disk" type="text" placeholder="/home/you/plugwine-vm.qcow2">
           <button id="btn-vm-plan" class="secondary sm" type="button">Preview VM Plan</button>
+          <button id="btn-vm-quickstart" class="primary sm" type="button">Quickstart VM</button>
         </div>
         <div class="input-row">
           <input id="vm-app" type="text" placeholder="C:\Program Files\MyApp\App.exe">
-          <button id="btn-vm-rdp" class="secondary sm" type="button">Generate .rdp Profile</button>
+          <button id="btn-vm-rdp" class="secondary sm" type="button">Generate .rdp</button>
+          <button id="btn-vm-launch-app" class="primary sm" type="button">Launch Seamless Window</button>
         </div>
       </div>
       <div id="adv-feedback" class="feedback"></div>
@@ -1187,17 +1230,85 @@ $('btn-scan-lan').addEventListener('click', async () => {
   }
 });
 
-$('tab-services').addEventListener('click', () => {
-  $('tab-services').classList.add('active');
-  $('tab-drivers').classList.remove('active');
-  $('pane-services').style.display = 'block';
-  $('pane-drivers').style.display = 'none';
+function setSetupTab(active) {
+  for (const t of ['services', 'drivers', 'bottles', 'msix']) {
+    $('tab-' + t).classList.toggle('active', t === active);
+    $('pane-' + t).style.display = (t === active) ? 'block' : 'none';
+  }
+  if (active === 'bottles') refreshBottles();
+}
+$('tab-services').addEventListener('click', () => setSetupTab('services'));
+$('tab-drivers').addEventListener('click', () => setSetupTab('drivers'));
+$('tab-bottles').addEventListener('click', () => setSetupTab('bottles'));
+$('tab-msix').addEventListener('click', () => setSetupTab('msix'));
+
+async function refreshBottles() {
+  try {
+    const r = await api('/api/bottles');
+    if (r.webview2 && $('webview2-info')) $('webview2-info').textContent = r.webview2.summary;
+    if (r.audio && $('audio-info')) $('audio-info').textContent = r.audio.summary;
+    if (r.vm_host && $('vm-host-info')) $('vm-host-info').textContent = r.vm_host.ready ? 'Tier 4 VM: Ready' : 'Tier 4 VM: Setup Needed';
+    const el = $('bottles-list');
+    if (!el) return;
+    if (!r.bottles || r.bottles.length === 0) {
+      el.innerHTML = '<div class="muted-empty">No isolated app bottles yet. Pick a recipe above (e.g. Finance or CAD) and click Create Bottle.</div>';
+    } else {
+      el.innerHTML = r.bottles.map(b =>
+        `<div class="row-item"><div><div class="title">${b.name}</div><div class="sub">${b.arch} · ${b.windows_version}${b.recipe_id ? ' · ' + b.recipe_id : ''}${b.webview2_fix ? ' · WebView2 OK' : ''}</div></div>` +
+        `<div class="btn-row"><button class="secondary sm" onclick="installBottleComp('${b.id}','webview2-fixed')">Fix WebView2</button>` +
+        `<button class="secondary sm" onclick="installBottleComp('${b.id}','vcrun2022')">+ VC++</button></div></div>`
+      ).join('');
+    }
+  } catch (e) {}
+}
+
+async function installBottleComp(id, comp) {
+  showFeedback($('bottle-feedback'), `Applying ${comp} to bottle '${id}'...`);
+  const r = await api('/api/bottles/component?id=' + encodeURIComponent(id) + '&comp=' + encodeURIComponent(comp), { method: 'POST' });
+  showFeedback($('bottle-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refreshBottles();
+}
+window.installBottleComp = installBottleComp;
+
+$('btn-create-bottle').addEventListener('click', async () => {
+  const name = $('bottle-name').value.trim() || 'My App Bottle';
+  const recipe = $('bottle-recipe').value;
+  showFeedback($('bottle-feedback'), `Creating bottle '${name}' with recipe '${recipe}'...`);
+  const r = await api('/api/bottles/create?name=' + encodeURIComponent(name) + '&recipe=' + encodeURIComponent(recipe), { method: 'POST' });
+  showFeedback($('bottle-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refreshBottles();
 });
-$('tab-drivers').addEventListener('click', () => {
-  $('tab-drivers').classList.add('active');
-  $('tab-services').classList.remove('active');
-  $('pane-drivers').style.display = 'block';
-  $('pane-services').style.display = 'none';
+
+async function uploadMsix(file) {
+  if (!file) return;
+  showFeedback($('msix-feedback'), `Safely unpacking ${file.name} (parsing AppxManifest.xml without Microsoft Store)...`);
+  const buf = await file.arrayBuffer();
+  const r = await api('/api/msix/upload?name=' + encodeURIComponent(file.name), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: buf
+  });
+  showFeedback($('msix-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refresh();
+}
+const mdz = $('msix-dropzone');
+mdz.addEventListener('click', () => $('msix-input').click());
+mdz.addEventListener('dragover', e => { e.preventDefault(); mdz.classList.add('drag'); });
+mdz.addEventListener('dragleave', () => mdz.classList.remove('drag'));
+mdz.addEventListener('drop', e => {
+  e.preventDefault();
+  mdz.classList.remove('drag');
+  if (e.dataTransfer.files.length) uploadMsix(e.dataTransfer.files[0]);
+});
+$('msix-input').addEventListener('change', e => {
+  if (e.target.files.length) uploadMsix(e.target.files[0]);
+});
+
+$('btn-fix-webview2').addEventListener('click', async () => {
+  showFeedback($('adv-feedback'), 'Applying Chromium WebView2 Wine sandbox/GPU fix...');
+  const r = await api('/api/webview2/setup', { method: 'POST' });
+  showFeedback($('adv-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refreshBottles();
 });
 
 async function toggleProxy(service, port) {
@@ -1270,13 +1381,27 @@ $('btn-vm-plan').addEventListener('click', async () => {
   showFeedback($('adv-feedback'), r.message, r.ok ? 'ok' : 'err');
 });
 
+$('btn-vm-quickstart').addEventListener('click', async () => {
+  const iso = $('vm-iso').value.trim();
+  const disk = $('vm-disk').value.trim();
+  const r = await api('/api/vm/quickstart?iso=' + encodeURIComponent(iso) + '&disk=' + encodeURIComponent(disk), { method: 'POST' });
+  showFeedback($('adv-feedback'), r.message, r.ok ? 'ok' : 'err');
+});
+
 $('btn-vm-rdp').addEventListener('click', async () => {
   const app = $('vm-app').value.trim();
   const r = await api('/api/vm/rdp?app=' + encodeURIComponent(app), { method: 'POST' });
   showFeedback($('adv-feedback'), r.message, r.ok ? 'ok' : 'err');
 });
 
+$('btn-vm-launch-app').addEventListener('click', async () => {
+  const app = $('vm-app').value.trim();
+  const r = await api('/api/vm/launch-app?app=' + encodeURIComponent(app), { method: 'POST' });
+  showFeedback($('adv-feedback'), r.message, r.ok ? 'ok' : 'err');
+});
+
 refresh();
+refreshBottles();
 setInterval(() => { if (!document.hidden) refresh(); }, 4000);
 </script>
 </body>
@@ -1863,6 +1988,119 @@ void GuiServer::handle_client(int fd) {
         m << "Seamless RemoteApp .rdp profile ready:\n" << rp.rdp_file;
         send_http(fd, 200, "OK", "application/json",
                   "{\"ok\":true,\"message\":\"" + json_escape(m.str()) + "\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/vm/quickstart") {
+        VmQuickstartConfig cfg;
+        cfg.iso = query_param(query, "iso");
+        cfg.disk = query_param(query, "disk");
+        bool dry = query_param(query, "dry_run") == "1";
+        auto r = run_vm_quickstart(cfg, dry);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+                      ",\"message\":\"" + json_escape(r.message) + "\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/vm/launch-app") {
+        std::string app = query_param(query, "app");
+        bool dry = query_param(query, "dry_run") == "1";
+        auto r = launch_remoteapp(app, "127.0.0.1", 3389, "PlugWine", dry);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+                      ",\"message\":\"" + json_escape(r.message) + "\"}");
+        return;
+    }
+
+    if (method == "GET" && path == "/api/bottles") {
+        BottleManager mgr;
+        auto bottles = mgr.list();
+        auto recipes = builtin_app_recipes();
+        auto wv = inspect_webview2_status();
+        auto aud = inspect_audio_bridge_status();
+        auto vmh = inspect_vm_host_readiness();
+        std::ostringstream j;
+        j << "{\"bottles\":[";
+        for (size_t i = 0; i < bottles.size(); ++i) {
+            const auto& b = bottles[i];
+            if (i) j << ",";
+            j << "{\"id\":\"" << json_escape(b.id) << "\","
+              << "\"name\":\"" << json_escape(b.name) << "\","
+              << "\"prefix_path\":\"" << json_escape(b.prefix_path.string()) << "\","
+              << "\"arch\":\"" << json_escape(b.arch) << "\","
+              << "\"windows_version\":\"" << json_escape(b.windows_version) << "\","
+              << "\"recipe_id\":\"" << json_escape(b.recipe_id) << "\","
+              << "\"webview2_fix\":" << (b.webview2_fix ? "true" : "false") << "}";
+        }
+        j << "],\"recipes\":[";
+        for (size_t i = 0; i < recipes.size(); ++i) {
+            const auto& r = recipes[i];
+            if (i) j << ",";
+            j << "{\"id\":\"" << json_escape(r.id) << "\","
+              << "\"name\":\"" << json_escape(r.name) << "\","
+              << "\"category\":\"" << json_escape(r.category) << "\","
+              << "\"arch\":\"" << json_escape(r.arch) << "\","
+              << "\"description\":\"" << json_escape(r.description) << "\"}";
+        }
+        j << "],\"webview2\":{\"fixed_runtime\":"
+          << (wv.fixed_runtime_present ? "true" : "false")
+          << ",\"fix_active\":" << (wv.reg_workaround_present ? "true" : "false")
+          << ",\"summary\":\"" << json_escape(wv.summary) << "\"},"
+          << "\"audio\":{\"wineasio\":" << (aud.wineasio_present ? "true" : "false")
+          << ",\"summary\":\"" << json_escape(aud.summary) << "\"},"
+          << "\"vm_host\":{\"ready\":"
+          << ((vmh.kvm_ok && vmh.qemu_ok && vmh.freerdp_ok) ? "true" : "false")
+          << ",\"summary\":\"" << json_escape(vmh.summary) << "\"}}";
+        send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
+    if (method == "POST" && path == "/api/bottles/create") {
+        std::string name = query_param(query, "name");
+        std::string recipe = query_param(query, "recipe");
+        bool dry = query_param(query, "dry_run") == "1";
+        BottleManager mgr;
+        auto b = mgr.create(name, recipe, "", "", dry);
+        send_http(fd, 200, "OK", "application/json",
+                  "{\"ok\":true,\"id\":\"" + json_escape(b.id) +
+                      "\",\"message\":\"Created isolated bottle '" + json_escape(b.name) +
+                      "' (" + json_escape(b.arch) + ", " + json_escape(b.windows_version) +
+                      (b.webview2_fix ? ", WebView2 fix applied" : "") + ").\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/bottles/component") {
+        std::string id = query_param(query, "id");
+        std::string comp = query_param(query, "comp");
+        bool dry = query_param(query, "dry_run") == "1";
+        BottleManager mgr;
+        auto r = mgr.install_component(id, comp, dry);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+                      ",\"message\":\"" + json_escape(r.message) + "\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/webview2/setup") {
+        std::string pfx = query_param(query, "prefix");
+        bool dry = query_param(query, "dry_run") == "1";
+        auto r = configure_webview2_for_prefix(pfx, {}, dry);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+                      ",\"message\":\"" + json_escape(r.message) + "\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/msix/upload") {
+        std::string fname = query_param(query, "name");
+        if (fname.empty()) fname = "package.msix";
+        std::vector<uint8_t> bytes(body.begin(), body.end());
+        auto r = unpack_msix_bytes(bytes, fname, {}, true);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+                      ",\"saved_app_id\":\"" + json_escape(r.saved_app_id) +
+                      "\",\"message\":\"" + json_escape(r.message) + "\"}");
         return;
     }
 

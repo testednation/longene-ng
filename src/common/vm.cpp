@@ -1,6 +1,8 @@
 #include "longene/vm.hpp"
 #include "longene/tiers.hpp"
 #include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sys/wait.h>
@@ -204,11 +206,254 @@ RemoteAppPlan plan_remoteapp(const std::string& program_path,
         "redirectclipboard:i:1\r\n"
         "dynamic resolution:i:1\r\n";
     plan.steps = {
-        "Start the Tier 4 micro-VM (longenectl vm / auto-routing)",
+        "Start the Tier 4 micro-VM (plugwine vm quickstart)",
         "In Windows, allow Remote Desktop for user " + user,
         "Run the FreeRDP command below; the program opens in its "
         "own Linux window, dongle passed through"};
     return plan;
+}
+
+namespace {
+
+bool vm_cmd_on_path(const char* prog) {
+    const char* raw = std::getenv("PATH");
+    if (!raw) return false;
+    std::string p(raw);
+    size_t pos = 0;
+    while (pos <= p.size()) {
+        size_t c = p.find(':', pos);
+        std::string dir = p.substr(pos, c == std::string::npos ? std::string::npos : c - pos);
+        if (!dir.empty() && ::access((fs::path(dir) / prog).c_str(), X_OK) == 0)
+            return true;
+        if (c == std::string::npos) break;
+        pos = c + 1;
+    }
+    return false;
+}
+
+std::string format_hex4(uint16_t v) {
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "0x%04x", v);
+    return buf;
+}
+
+}  // namespace
+
+VmHostReadiness inspect_vm_host_readiness() {
+    VmHostReadiness r;
+    r.kvm_ok = (::access("/dev/kvm", R_OK | W_OK) == 0);
+    r.qemu_ok = vm_cmd_on_path("qemu-system-x86_64");
+    r.qemu_img_ok = vm_cmd_on_path("qemu-img");
+    if (vm_cmd_on_path("xfreerdp3")) r.freerdp_bin = "xfreerdp3";
+    else if (vm_cmd_on_path("xfreerdp")) r.freerdp_bin = "xfreerdp";
+    else if (vm_cmd_on_path("wlfreerdp")) r.freerdp_bin = "wlfreerdp";
+    r.freerdp_ok = !r.freerdp_bin.empty();
+    r.swtpm_ok = vm_cmd_on_path("swtpm");
+
+    const char* ovmf_candidates[] = {
+        "/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "/usr/share/OVMF/OVMF_CODE.fd",
+        "/usr/share/edk2/ovmf/OVMF_CODE.fd",
+        "/usr/share/qemu/OVMF.fd",
+    };
+    for (const char* cand : ovmf_candidates) {
+        if (::access(cand, R_OK) == 0) {
+            r.ovmf_ok = true;
+            r.ovmf_code_path = cand;
+            break;
+        }
+    }
+    const char* virtio_candidates[] = {
+        "/usr/share/virtio-win/virtio-win.iso",
+        "/usr/share/drivers/virtio-win.iso",
+    };
+    for (const char* cand : virtio_candidates) {
+        if (::access(cand, R_OK) == 0) {
+            r.virtio_iso_path = cand;
+            break;
+        }
+    }
+
+    if (r.kvm_ok && r.qemu_ok && r.qemu_img_ok && r.freerdp_ok) {
+        r.summary = "Tier 4 Seamless Micro-VM READY (KVM + QEMU + " + r.freerdp_bin +
+                    (r.ovmf_ok ? " + UEFI OVMF" : "") + ")";
+    } else {
+        std::vector<std::string> missing;
+        if (!r.kvm_ok) missing.push_back("/dev/kvm");
+        if (!r.qemu_ok) missing.push_back("qemu-system-x86_64");
+        if (!r.qemu_img_ok) missing.push_back("qemu-img");
+        if (!r.freerdp_ok) missing.push_back("xfreerdp");
+        std::string m;
+        for (size_t i = 0; i < missing.size(); ++i) {
+            if (i) m += ", ";
+            m += missing[i];
+        }
+        r.summary = "Tier 4 Micro-VM missing: " + m;
+        r.install_hint =
+            "Install on Debian/Ubuntu: sudo apt install qemu-system-x86 qemu-utils ovmf freerdp2-x11 (or freerdp3-x11)";
+    }
+    return r;
+}
+
+std::vector<std::string> build_vm_quickstart_command(
+    const VmQuickstartConfig& cfg, const VmHostReadiness& host) {
+    std::vector<std::string> cmd = {
+        "qemu-system-x86_64",
+        "-machine", host.kvm_ok ? "q35,accel=kvm" : "q35",
+        "-cpu", host.kvm_ok ? "host" : "max",
+        "-m", std::to_string(cfg.memory_mb > 0 ? cfg.memory_mb : 4096),
+        "-smp", std::to_string(cfg.cpus > 0 ? cfg.cpus : 4),
+    };
+    if (host.ovmf_ok && !host.ovmf_code_path.empty()) {
+        cmd.push_back("-drive");
+        cmd.push_back("if=pflash,format=raw,readonly=on,file=" + host.ovmf_code_path);
+    }
+    cmd.push_back("-drive");
+    cmd.push_back("file=" + cfg.disk.string() + ",format=qcow2,if=virtio");
+    if (!cfg.iso.empty()) {
+        cmd.push_back("-cdrom");
+        cmd.push_back(cfg.iso.string());
+        cmd.push_back("-boot");
+        cmd.push_back("d");
+    }
+    std::string viso = cfg.virtio_iso.empty() ? host.virtio_iso_path : cfg.virtio_iso.string();
+    if (!viso.empty()) {
+        cmd.push_back("-drive");
+        cmd.push_back("file=" + viso + ",media=cdrom,readonly=on");
+    }
+    // User-mode networking with localhost-only RDP forwarding for Seamless RemoteApp.
+    uint16_t rdp = cfg.rdp_port ? cfg.rdp_port : 3389;
+    cmd.push_back("-netdev");
+    cmd.push_back("user,id=net0,hostfwd=tcp:127.0.0.1:" + std::to_string(rdp) + "-:3389");
+    cmd.push_back("-device");
+    cmd.push_back("virtio-net-pci,netdev=net0");
+    cmd.push_back("-device");
+    cmd.push_back("qemu-xhci");
+    if (cfg.usb_vid != 0 && cfg.usb_pid != 0) {
+        cmd.push_back("-device");
+        cmd.push_back("usb-host,vendorid=" + format_hex4(cfg.usb_vid) +
+                      ",productid=" + format_hex4(cfg.usb_pid));
+    }
+    cmd.push_back("-display");
+    cmd.push_back(cfg.headless ? "none" : "gtk");
+    return cmd;
+}
+
+VmQuickstartResult run_vm_quickstart(const VmQuickstartConfig& cfg, bool dry_run) {
+    VmQuickstartResult res;
+    res.dry_run = dry_run;
+    auto host = inspect_vm_host_readiness();
+    if (cfg.disk.empty()) {
+        res.message = "Provide a --disk path (e.g. ~/plugwine-win11.qcow2).";
+        return res;
+    }
+    res.command = build_vm_quickstart_command(cfg, host);
+
+    if (dry_run) {
+        res.ok = true;
+        std::string line;
+        for (size_t i = 0; i < res.command.size(); ++i) {
+            if (i) line += ' ';
+            line += res.command[i];
+        }
+        res.message = "[dry-run] " + host.summary + "\nCommand: " + line +
+                      (host.install_hint.empty() ? "" : "\n" + host.install_hint);
+        return res;
+    }
+
+    if (!host.qemu_ok) {
+        res.message = "qemu-system-x86_64 not found. " + host.install_hint;
+        return res;
+    }
+    std::error_code ec;
+    if (!fs::exists(cfg.disk, ec)) {
+        if (cfg.iso.empty() || !fs::exists(cfg.iso, ec)) {
+            res.message = "VM disk does not exist yet (" + cfg.disk.string() +
+                          ") and no licensed Windows ISO was provided to create it.";
+            return res;
+        }
+        auto plan = plan_vm_provision(cfg.iso, cfg.disk, cfg.disk_gb, cfg.memory_mb, cfg.cpus);
+        std::string derr = create_vm_disk(plan);
+        if (!derr.empty()) {
+            res.message = derr;
+            return res;
+        }
+        (void)write_autounattend(plan);
+    }
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        res.message = std::string("fork failed: ") + std::strerror(errno);
+        return res;
+    }
+    if (pid == 0) {
+        ::setsid();
+        std::vector<char*> argv;
+        for (auto& a : res.command) argv.push_back(a.data());
+        argv.push_back(nullptr);
+        ::execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    res.ok = true;
+    res.pid = pid;
+    res.message = "Started Tier 4 Micro-VM (PID " + std::to_string(pid) +
+                  ", RDP on 127.0.0.1:" + std::to_string(cfg.rdp_port ? cfg.rdp_port : 3389) + ").";
+    return res;
+}
+
+VmQuickstartResult launch_remoteapp(const std::string& program_path,
+                                    const std::string& host, int port,
+                                    const std::string& user, bool dry_run) {
+    VmQuickstartResult res;
+    res.dry_run = dry_run;
+    auto plan = plan_remoteapp(program_path, host, port, user);
+    if (!plan.problem.empty()) {
+        res.message = plan.problem;
+        return res;
+    }
+    auto readiness = inspect_vm_host_readiness();
+    std::string bin = readiness.freerdp_bin.empty() ? "xfreerdp" : readiness.freerdp_bin;
+    std::string server = host + ":" + std::to_string(port);
+    res.command = {bin,
+                   "/v:" + server,
+                   "/u:" + user,
+                   "/app:program:\"" + program_path + "\"",
+                   "/clipboard",
+                   "/dynamic-resolution",
+                   "+fonts",
+                   "/cert:tofu"};
+    if (dry_run) {
+        res.ok = true;
+        std::string line;
+        for (size_t i = 0; i < res.command.size(); ++i) {
+            if (i) line += ' ';
+            line += res.command[i];
+        }
+        res.message = "[dry-run] Seamless RemoteApp command: " + line;
+        return res;
+    }
+    if (!readiness.freerdp_ok) {
+        res.message = "FreeRDP client (xfreerdp / xfreerdp3 / wlfreerdp) is not installed. " +
+                      readiness.install_hint;
+        return res;
+    }
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        res.message = std::string("fork failed: ") + std::strerror(errno);
+        return res;
+    }
+    if (pid == 0) {
+        ::setsid();
+        std::vector<char*> argv;
+        for (auto& a : res.command) argv.push_back(a.data());
+        argv.push_back(nullptr);
+        ::execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    res.ok = true;
+    res.pid = pid;
+    res.message = "Launched Seamless RemoteApp (" + bin + ", PID " + std::to_string(pid) + ").";
+    return res;
 }
 
 }  // namespace longene

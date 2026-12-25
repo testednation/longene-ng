@@ -94,6 +94,20 @@ void test_gui() {
     assert(disc.find("200 OK") != std::string::npos);
     assert(disc.find("\"servers\":[") != std::string::npos);
 
+    std::string bots = http_request(server.port(), "GET", "/api/bottles");
+    assert(bots.find("200 OK") != std::string::npos);
+    assert(bots.find("\"recipes\":[") != std::string::npos);
+    assert(bots.find("finance-quicken") != std::string::npos);
+
+    std::string wv2 = http_request(server.port(), "POST", "/api/webview2/setup?dry_run=1");
+    assert(wv2.find("\"ok\":true") != std::string::npos);
+
+    std::string vmq = http_request(server.port(), "POST", "/api/vm/quickstart?disk=%2Ftmp%2Fpw.qcow2&dry_run=1");
+    assert(vmq.find("\"ok\":true") != std::string::npos);
+
+    std::string vml = http_request(server.port(), "POST", "/api/vm/launch-app?app=C%3A%5CApp%5CTool.exe&dry_run=1");
+    assert(vml.find("\"ok\":true") != std::string::npos);
+
     server.stop();
     assert(!server.running());
     std::cout << "gui: ok\n";

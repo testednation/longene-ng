@@ -13,15 +13,18 @@
 #include "longene/synthetic.hpp"
 #include "../../wine-client/device_client.h"
 #include "longene/app_library.hpp"
+#include "longene/bottles.hpp"
 #include "longene/compat.hpp"
 #include "longene/gui.hpp"
 #include "longene/hw_backends.hpp"
+#include "longene/msix.hpp"
 #include "longene/net_relay.hpp"
 #include "longene/usb.hpp"
 #include "longene/usb_setup.hpp"
 #include "longene/pe.hpp"
 #include "longene/trace.hpp"
 #include "longene/version.hpp"
+#include "longene/webview2.hpp"
 #include "longene/wine_installer.hpp"
 
 #include <atomic>
@@ -53,6 +56,9 @@ static void usage() {
         << "  longenectl install-wine [--portable] [--dry-run]  download/install Wine inline\n"
         << "  longenectl fix-usb [--dry-run]     1-click USB dongle & serial udev permissions fix\n"
         << "  longenectl install-pcscd [--dry-run]  install Smart Card (CCID/winscard) support\n"
+        << "  longenectl bottle [list|recipes|create|install|remove]  isolated per-app Wine bottles & CrossTie-style recipes\n"
+        << "  longenectl webview2 [status|setup] [--prefix <dir>] [--cab <file>]  fix black WebView2 login screens\n"
+        << "  longenectl msix [inspect|unpack] <file.msix> [--out <dir>] [--save]  safely unpack .msix/.appx apps\n"
         << "  longenectl apps [list|add|remove|shortcut]  manage saved 1-click Windows apps\n"
         << "  longenectl discover [host...]      scan localhost & LAN hosts for licence servers\n"
         << "  longenectl share [--bind IP] [--port 19470] [--token <t>]  share local dongle over TCP\n"
@@ -71,8 +77,8 @@ static void usage() {
         << "  longenectl check-installer <file>  will this dongle maker's installer work here?\n"
         << "  longenectl extract-installer <file> [--out <dir>] [--force]  unpack its driver payload (never runs it)\n"
         << "  longenectl service-shim            list/test/proxy/supervise Windows licence services\n"
-        << "  longenectl vm plan|create|rdp      Tier 4 micro-VM provisioning & RemoteApp .rdp generator\n"
-        << "  longenectl run [--bridge-dlls] [--prefix <dir>] <exe>  run a Windows program under Wine (64 & 32-bit)\n"
+        << "  longenectl vm check|plan|create|quickstart|rdp|launch-app  Tier 4 KVM micro-VM & Seamless RemoteApp\n"
+        << "  longenectl run [--bridge-dlls] [--bottle <id>] [--prefix <dir>] <exe>  run a Windows program under Wine\n"
         << "  longenectl --version\n";
 }
 
@@ -179,10 +185,6 @@ static int cmd_pci_probe() {
 }
 
 static bool exists(const char* p) { return ::access(p, F_OK) == 0; }
-static bool on_path(const char* prog) {
-    std::string cmd = std::string("command -v ") + prog + " >/dev/null 2>&1";
-    return std::system(cmd.c_str()) == 0;
-}
 
 static int cmd_doctor() {
     auto line = [](const char* name, bool ok, const char* hint) {
@@ -191,6 +193,9 @@ static int cmd_doctor() {
     std::string wine_bin = find_wine_binary();
     auto usb_st = inspect_usb_and_ccid_status();
     auto wh = inspect_wine_runtime_health();
+    auto wv = inspect_webview2_status();
+    auto aud = inspect_audio_bridge_status();
+    auto vmh = inspect_vm_host_readiness();
     std::cout << "PlugWine / longenectl doctor (" << kVersion << ")\n";
     line("USB sysfs", exists("/sys/bus/usb/devices"), "no USB bus visible");
     line("usbfs nodes", exists("/dev/bus/usb"), "Tier 2 USB backends need /dev/bus/usb");
@@ -202,9 +207,15 @@ static int cmd_doctor() {
          "optional for 32-bit Windows apps; install wine32 or Portable WoW64 Wine");
     line("VC++ Runtime (vcrun)", wh.vcrun_present,
          "optional; install via winetricks vcrun2022 if an app needs vcruntime140.dll");
+    line("WebView2 Wine Fix", wv.reg_workaround_present,
+         "optional; run 'plugwine webview2 setup' to fix black login screens (Quicken/CAD)");
     line("Smart Card (PC/SC CCID)", usb_st.pcscd_running,
          "optional for CCID dongles; run 'longenectl install-pcscd'");
-    line("KVM", exists("/dev/kvm"), "Tier 4 micro-VM needs /dev/kvm");
+    line("Pro-Audio ASIO (WineASIO)", aud.wineasio_present,
+         "optional for Pro Tools/Cubase/DAWs; install pipewire-jack + wineasio");
+    line("KVM", vmh.kvm_ok, "Tier 4 micro-VM needs /dev/kvm");
+    line("QEMU + FreeRDP (Tier 4)", vmh.qemu_ok && vmh.freerdp_ok,
+         vmh.install_hint.c_str());
     line("VFIO", exists("/dev/vfio/vfio"), "Tier 3 PCI/DMA needs VFIO + IOMMU");
     line("IOMMU groups", exists("/sys/kernel/iommu_groups"),
          "enable VT-d/AMD-Vi for Tier 3/4 DMA containment");
@@ -213,9 +224,9 @@ static int cmd_doctor() {
     line("longene.ko", exists("/sys/module/longene"),
          "optional kernel shim not loaded (Tiers 0-2/4 still work)");
     std::cout << "\n" << check_tier3_readiness().summary << "\n"
-              << check_tier4_readiness("/dev", on_path("qemu-system-x86_64")).summary << "\n"
-              << "\nReady for: 1-click GUI ('plugwine'), probe/plan/install/drivers, hosted drivers in the\n"
-                 "sandbox, WinUSB/HID/SetupAPI/WinSCard/serial shims. See docs/WINE_GAPS.md.\n";
+              << vmh.summary << "\n"
+              << "\nReady for: 1-click GUI ('plugwine'), App Bottles & Recipes, WebView2 fix,\n"
+                 "safe MSIX unpacker, WinUSB/HID/SetupAPI/WinSCard/serial shims. See docs/WINE_GAPS.md.\n";
     return 0;
 }
 
@@ -810,8 +821,215 @@ static int cmd_com_ports() {
 }
 
 
+static int cmd_bottle(int argc, char** argv) {
+    BottleManager mgr;
+    std::string sub = argc >= 3 ? argv[2] : "list";
+    if (sub == "recipes") {
+        auto recs = builtin_app_recipes();
+        std::cout << "PlugWine Curated App Recipes (" << recs.size() << "):\n";
+        for (const auto& r : recs) {
+            std::cout << "  " << r.id << "  [" << r.category << ", " << r.arch
+                      << ", " << r.windows_version << "]\n"
+                      << "    " << r.name << "\n"
+                      << "    " << r.description << "\n    components: ";
+            for (size_t i = 0; i < r.components.size(); ++i)
+                std::cout << (i ? ", " : "") << r.components[i];
+            std::cout << "\n";
+        }
+        return 0;
+    }
+    if (sub == "list") {
+        auto list = mgr.list();
+        if (list.empty()) {
+            std::cout << "No app bottles created yet.\n"
+                      << "Try: plugwine bottle recipes\n"
+                      << "     plugwine bottle create \"Quicken\" --recipe finance-quicken\n";
+            return 0;
+        }
+        std::cout << "PlugWine App Bottles (" << list.size() << "):\n";
+        for (const auto& b : list) {
+            std::cout << "  " << b.id << "  \"" << b.name << "\"  ["
+                      << b.arch << ", " << b.windows_version
+                      << (b.recipe_id.empty() ? "" : ", recipe=" + b.recipe_id)
+                      << (b.webview2_fix ? ", WebView2-fix" : "") << "]\n"
+                      << "    prefix: " << b.prefix_path.string() << "\n";
+        }
+        return 0;
+    }
+    if (sub == "create" && argc >= 4) {
+        std::string name = argv[3], recipe, arch, winver;
+        bool dry = false;
+        for (int i = 4; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--recipe" && i + 1 < argc) recipe = argv[++i];
+            else if (a == "--arch" && i + 1 < argc) arch = argv[++i];
+            else if (a == "--winver" && i + 1 < argc) winver = argv[++i];
+            else if (a == "--dry-run") dry = true;
+        }
+        auto b = mgr.create(name, recipe, arch, winver, dry);
+        std::cout << (dry ? "[dry-run] Would create" : "Created")
+                  << " bottle '" << b.name << "' (id=" << b.id
+                  << ", arch=" << b.arch << ", winver=" << b.windows_version << ")\n"
+                  << "  prefix: " << b.prefix_path.string() << "\n"
+                  << "  run apps in it: plugwine run --bottle " << b.id << " <App.exe>\n";
+        return 0;
+    }
+    if (sub == "install" && argc >= 5) {
+        std::string bid = argv[3], comp = argv[4];
+        bool dry = false;
+        for (int i = 5; i < argc; ++i)
+            if (std::string(argv[i]) == "--dry-run") dry = true;
+        auto res = mgr.install_component(bid, comp, dry, [](const std::string& l) {
+            std::cout << "  " << l << "\n" << std::flush;
+        });
+        std::cout << res.message << "\n";
+        return res.ok ? 0 : 1;
+    }
+    if (sub == "remove" && argc >= 4) {
+        bool del_files = argc >= 5 && std::string(argv[4]) == "--delete-files";
+        bool ok = mgr.remove(argv[3], del_files);
+        std::cout << (ok ? "Removed bottle.\n" : "Bottle not found.\n");
+        return ok ? 0 : 1;
+    }
+    std::cout << "Usage: longenectl bottle list|recipes\n"
+              << "       longenectl bottle create <name> [--recipe <id>] [--arch win64|win32] [--winver win10|win11|win7]\n"
+              << "       longenectl bottle install <bottle-id> <vcrun2022|dotnet48|dotnet8|corefonts|dxvk|webview2-fixed|wineasio> [--dry-run]\n"
+              << "       longenectl bottle remove <bottle-id> [--delete-files]\n";
+    return 2;
+}
+
+static int cmd_webview2(int argc, char** argv) {
+    std::string sub = argc >= 3 ? argv[2] : "status";
+    std::string prefix, cab;
+    bool dry = false;
+    for (int i = 3; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--prefix" && i + 1 < argc) prefix = argv[++i];
+        else if (a == "--cab" && i + 1 < argc) cab = argv[++i];
+        else if (a == "--dry-run") dry = true;
+    }
+    if (sub == "status") {
+        auto st = inspect_webview2_status(prefix);
+        std::cout << "WebView2 Wine Compatibility Status\n"
+                  << "  prefix:        " << st.wine_prefix.string() << "\n"
+                  << "  sandbox fix:   " << (st.reg_workaround_present ? "active" : "not applied") << "\n"
+                  << "  fixed runtime: " << (st.fixed_runtime_present ? st.fixed_runtime_dir.string() : "not unpacked") << "\n"
+                  << "  summary:       " << st.summary << "\n";
+        if (!st.next_step.empty()) std::cout << "  next:          " << st.next_step << "\n";
+        return 0;
+    }
+    if (sub == "setup") {
+        auto res = configure_webview2_for_prefix(prefix, cab, dry, [](const std::string& l) {
+            std::cout << "  " << l << "\n" << std::flush;
+        });
+        std::cout << res.message << "\n";
+        return res.ok ? 0 : 1;
+    }
+    std::cout << "Usage: longenectl webview2 status [--prefix <dir>]\n"
+              << "       longenectl webview2 setup [--prefix <dir>] [--cab <WebView2Fixed.cab>] [--dry-run]\n";
+    return 2;
+}
+
+static int cmd_msix(int argc, char** argv) {
+    if (argc < 4) {
+        std::cout << "Usage: longenectl msix inspect <file.msix|.appx>\n"
+                  << "       longenectl msix unpack <file.msix|.appx> [--out <dir>] [--save] [--prefix <dir>]\n";
+        return 2;
+    }
+    std::string sub = argv[2];
+    fs::path file = argv[3];
+    if (sub == "inspect") {
+        std::ifstream in(file, std::ios::binary);
+        if (!in) { std::cout << "Could not open " << file.string() << "\n"; return 1; }
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+        auto info = inspect_msix_bytes(bytes, file.filename().string());
+        if (!info.ok) { std::cout << info.error << "\n"; return 1; }
+        std::cout << "MSIX / AppX Package: " << info.display_name << "\n"
+                  << "  identity:     " << info.identity_name << "\n"
+                  << "  version:      " << info.version << "\n"
+                  << "  architecture: " << info.architecture << "\n"
+                  << "  publisher:    " << info.publisher_display_name << "\n";
+        for (const auto& a : info.applications)
+            std::cout << "  app:          " << a.id << " -> " << a.executable << "\n";
+        return 0;
+    }
+    if (sub == "unpack") {
+        std::string out_dir, prefix;
+        bool save = false;
+        for (int i = 4; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--out" && i + 1 < argc) out_dir = argv[++i];
+            else if (a == "--prefix" && i + 1 < argc) prefix = argv[++i];
+            else if (a == "--save") save = true;
+        }
+        auto res = unpack_msix_file(file, out_dir, save, prefix);
+        std::cout << res.message << "\n";
+        for (const auto& e : res.exe_paths)
+            std::cout << "  executable: " << e.string() << "\n";
+        return res.ok ? 0 : 1;
+    }
+    std::cout << "Unknown msix subcommand: " << sub << "\n";
+    return 2;
+}
+
 static int cmd_vm(int argc, char** argv) {
-    std::string mode = argc > 2 ? argv[2] : "plan";
+    std::string mode = argc > 2 ? argv[2] : "check";
+    if (mode == "check") {
+        auto r = inspect_vm_host_readiness();
+        std::cout << "Tier 4 Seamless Micro-VM Host Check:\n"
+                  << "  KVM (/dev/kvm):     " << (r.kvm_ok ? "OK" : "missing") << "\n"
+                  << "  QEMU (x86_64):      " << (r.qemu_ok ? "OK" : "missing") << "\n"
+                  << "  qemu-img:           " << (r.qemu_img_ok ? "OK" : "missing") << "\n"
+                  << "  UEFI (OVMF):        " << (r.ovmf_ok ? r.ovmf_code_path : "not found (BIOS fallback)") << "\n"
+                  << "  TPM 2.0 (swtpm):    " << (r.swtpm_ok ? "OK" : "optional (needed for Windows 11)") << "\n"
+                  << "  FreeRDP RemoteApp:  " << (r.freerdp_ok ? r.freerdp_bin : "missing") << "\n"
+                  << "  summary:            " << r.summary << "\n";
+        if (!r.install_hint.empty()) std::cout << "  install:            " << r.install_hint << "\n";
+        return 0;
+    }
+    if (mode == "quickstart") {
+        VmQuickstartConfig cfg;
+        bool dry = false;
+        for (int i = 3; i < argc; ++i) {
+            std::string k = argv[i];
+            if (k == "--disk" && i + 1 < argc) cfg.disk = argv[++i];
+            else if (k == "--iso" && i + 1 < argc) cfg.iso = argv[++i];
+            else if (k == "--virtio-iso" && i + 1 < argc) cfg.virtio_iso = argv[++i];
+            else if (k == "--size-gb" && i + 1 < argc) cfg.disk_gb = std::stoi(argv[++i]);
+            else if (k == "--ram-mb" && i + 1 < argc) cfg.memory_mb = std::stoi(argv[++i]);
+            else if (k == "--cpus" && i + 1 < argc) cfg.cpus = std::stoi(argv[++i]);
+            else if (k == "--rdp-port" && i + 1 < argc) cfg.rdp_port = static_cast<uint16_t>(std::stoi(argv[++i]));
+            else if (k == "--usb" && i + 1 < argc) {
+                std::string vp = argv[++i];
+                size_t col = vp.find(':');
+                if (col != std::string::npos) {
+                    cfg.usb_vid = static_cast<uint16_t>(std::stoul(vp.substr(0, col), nullptr, 16));
+                    cfg.usb_pid = static_cast<uint16_t>(std::stoul(vp.substr(col + 1), nullptr, 16));
+                }
+            }
+            else if (k == "--headless") cfg.headless = true;
+            else if (k == "--dry-run") dry = true;
+        }
+        auto res = run_vm_quickstart(cfg, dry);
+        std::cout << res.message << "\n";
+        return res.ok ? 0 : 1;
+    }
+    if (mode == "launch-app") {
+        std::string app, host = "127.0.0.1", user = "PlugWine";
+        int port = 3389;
+        bool dry = false;
+        for (int i = 3; i < argc; ++i) {
+            std::string k = argv[i];
+            if (k == "--app" && i + 1 < argc) app = argv[++i];
+            else if (k == "--host" && i + 1 < argc) host = argv[++i];
+            else if (k == "--port" && i + 1 < argc) port = std::stoi(argv[++i]);
+            else if (k == "--user" && i + 1 < argc) user = argv[++i];
+            else if (k == "--dry-run") dry = true;
+        }
+        auto res = launch_remoteapp(app, host, port, user, dry);
+        std::cout << res.message << "\n";
+        return res.ok ? 0 : 1;
+    }
     if (mode == "rdp") {
         std::string app, host = "127.0.0.1", user = "Longene", out_file;
         int port = 3389;
@@ -992,6 +1210,9 @@ int main(int argc, char** argv) {
     if (cmd == "install-wine") return cmd_install_wine(argc, argv);
     if (cmd == "fix-usb") return cmd_fix_usb(argc, argv);
     if (cmd == "install-pcscd") return cmd_install_pcscd(argc, argv);
+    if (cmd == "bottle" || cmd == "bottles") return cmd_bottle(argc, argv);
+    if (cmd == "webview2") return cmd_webview2(argc, argv);
+    if (cmd == "msix") return cmd_msix(argc, argv);
     if (cmd == "apps") return cmd_apps(argc, argv);
     if (cmd == "discover") return cmd_discover(argc, argv);
     if (cmd == "share") return cmd_share(argc, argv);
@@ -1019,6 +1240,7 @@ int main(int argc, char** argv) {
     if (cmd == "run") {
         bool bridge_dlls = false;
         std::string wine_prefix;
+        std::string wine_arch;
         int exe_idx = 2;
         while (exe_idx < argc) {
             std::string a = argv[exe_idx];
@@ -1028,12 +1250,23 @@ int main(int argc, char** argv) {
             } else if (a == "--prefix" && exe_idx + 1 < argc) {
                 wine_prefix = argv[exe_idx + 1];
                 exe_idx += 2;
+            } else if (a == "--bottle" && exe_idx + 1 < argc) {
+                BottleManager bmgr;
+                auto found = bmgr.find(argv[exe_idx + 1]);
+                if (!found) {
+                    std::cout << "Bottle not found: " << argv[exe_idx + 1] << "\n";
+                    return 1;
+                }
+                wine_prefix = found->prefix_path.string();
+                wine_arch = found->arch;
+                if (found->bridge_dlls) bridge_dlls = true;
+                exe_idx += 2;
             } else {
                 break;
             }
         }
         if (exe_idx >= argc) {
-            std::cout << "Usage: longenectl run [--bridge-dlls] [--prefix <dir>] <program.exe> [args...]\n";
+            std::cout << "Usage: longenectl run [--bridge-dlls] [--bottle <id>] [--prefix <dir>] <program.exe> [args...]\n";
             return 2;
         }
         std::string wine_bin = find_wine_binary();
@@ -1237,6 +1470,10 @@ int main(int argc, char** argv) {
             command += " LONGENE_BROKER_TCP=127.0.0.1:" + std::to_string(tcp_port);
         if (!wine_prefix.empty())
             command += " WINEPREFIX=" + quote(wine_prefix);
+        if (!wine_arch.empty())
+            command += " WINEARCH=" + quote(wine_arch);
+        for (const auto& [ek, ev] : webview2_launch_env(wine_prefix))
+            command += " " + ek + "=" + quote(ev);
         if (!setupapi_win_path.empty())
             command += " PLUGWINE_SETUPAPI_DLL=" + quote(setupapi_win_path);
         if (!winscard_win_path.empty())

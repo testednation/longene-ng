@@ -33,6 +33,7 @@ void test_gui();  // from test_gui.cpp
 void test_wine_installer();  // from test_wine_installer.cpp
 void test_plugwine_features();  // from test_plugwine_features.cpp
 void test_v41_gaps();  // from test_v41_gaps.cpp
+void test_v42_crossover_gaps();  // from test_v42_crossover_gaps.cpp
 void test_kernel();    // from test_kernel.cpp
 
 static std::vector<uint8_t> make_pe(uint16_t machine, uint16_t magic) {
@@ -106,6 +107,7 @@ int main() {
     test_wine_installer();
     test_plugwine_features();
     test_v41_gaps();
+    test_v42_crossover_gaps();
     test_kernel();
     std::cout << "all tests passed\n";
     return 0;

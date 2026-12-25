@@ -77,6 +77,12 @@ std::vector<ServiceProfile> known_service_profiles() {
          "KEYLOK network mode only; standalone needs no service."},
         {"Virbox License Service", "virbox", 0,
          "SenseShield Virbox user licence service."},
+        {"PACE iLok License Manager", "PACELicenseDServices", 0,
+         "PACE iLok USB dongle / machine licence daemon (Pro Tools, audio DAW plugins)."},
+        {"Steinberg eLicenser / Activation", "eLicenser", 0,
+         "Steinberg / Cubase USB-eLicenser & Activation Manager bridge."},
+        {"Autodesk / FlexNet License Server", "lmgrd", 27000,
+         "FlexNet / FlexLM / Autodesk / SOLIDWORKS floating network licence server (TCP 27000)."},
     };
 }
 

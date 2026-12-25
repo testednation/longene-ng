@@ -32,7 +32,7 @@ static std::string tcp_roundtrip(uint16_t port, const std::string& request) {
 
 void test_service_shim() {
     auto profiles = known_service_profiles();
-    assert(profiles.size() == 8);
+    assert(profiles.size() >= 11);
     assert(profiles[0].service == "hasplms" && profiles[0].tcp_port == 1947);
     assert(profiles[1].tcp_port == 22350);
     assert(profiles[2].service == "grdcontrol" && profiles[2].tcp_port == 3189);
