@@ -3,8 +3,11 @@
 #include "longene/app_library.hpp"
 #include "longene/broker.hpp"
 #include "longene/classify.hpp"
+#include "longene/compat.hpp"
+#include "longene/hw_backends.hpp"
 #include "longene/installer.hpp"
 #include "longene/irp.hpp"
+#include "longene/net_relay.hpp"
 #include "longene/service_shim.hpp"
 #include "longene/software_dongle.hpp"
 #include "longene/store.hpp"
@@ -799,7 +802,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         <div class="step-label">Step 3</div>
         <h2>Open &amp; Save Your Windows Programs</h2>
       </div>
-      <p class="card-desc">Browse for any 64-bit or 32-bit Windows <code>.exe</code>. PlugWine automatically wires WinUSB, HID, and SetupAPI device discovery — save favorites for 1-click launch or desktop menu icons.</p>
+      <p class="card-desc">Browse for any 64-bit or 32-bit Windows <code>.exe</code>. PlugWine automatically wires WinUSB, HID, SetupAPI, and Smart Card (WinSCard) bridges — save favorites for 1-click launch or desktop menu icons.</p>
       <div class="input-row">
         <input id="app-path" type="text" placeholder="Click Browse... to pick a Windows .exe program" aria-label="Path to Windows program">
         <button id="btn-browse" class="secondary" type="button">Browse...</button>
@@ -808,7 +811,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
       </div>
       <label class="chk-row">
         <input id="chk-bridge-dlls" type="checkbox" checked>
-        <span>Auto-enable WinUSB, HID &amp; SetupAPI hardware bridge DLLs (recommended for dongle &amp; industrial apps)</span>
+        <span>Auto-enable WinUSB, HID, SetupAPI &amp; WinSCard bridge DLLs (recommended for dongle &amp; industrial apps)</span>
       </label>
       <div id="launch-feedback" class="feedback"></div>
       <div id="saved-apps-wrap" style="display:none;">
@@ -821,11 +824,15 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     <section class="card wide adv-only" id="card-advanced">
       <div>
         <div class="step-label">Advanced Tools</div>
-        <h2>Runtime, Smart Card (CCID) &amp; Micro-VM Fallback</h2>
+        <h2>Runtime, LAN Discovery, Live I/O &amp; Micro-VM Fallback</h2>
       </div>
       <div class="adv-row">
         <span>Wine runtime: <code id="wine-path-info">Checking...</code></span>
         <button id="btn-portable-wine-adv" class="secondary sm" type="button">Download Portable Wine</button>
+      </div>
+      <div class="adv-row">
+        <span id="wine-health-info">32-bit WoW64 &amp; VC++ runtimes: Checking...</span>
+        <span id="hw-ports-info" class="pill">HID/LPT: 0</span>
       </div>
       <div class="adv-row">
         <span id="ccid-info">Smart Card (PC/SC CCID): Checking...</span>
@@ -833,6 +840,21 @@ const char* kGuiHtml = R"HTML(<!doctype html>
           <button id="btn-fix-usb-adv" class="secondary sm" type="button">Fix USB Permissions</button>
           <button id="btn-install-pcscd" class="secondary sm" type="button">Install Smart Card (pcscd)</button>
         </div>
+      </div>
+      <div class="adv-row" style="flex-direction:column;align-items:stretch;">
+        <strong style="color:var(--ink);">LAN Licence Server Auto-Discovery (Sentinel, CodeMeter, Guardant, WibuKey, MARX)</strong>
+        <div class="input-row">
+          <input id="lan-host" type="text" placeholder="Optional server IP or hostname (e.g. 192.168.1.50)">
+          <button id="btn-scan-lan" class="secondary sm" type="button">Scan Licence Servers</button>
+        </div>
+        <div id="lan-results" class="list"></div>
+      </div>
+      <div class="adv-row" style="flex-direction:column;align-items:stretch;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong style="color:var(--ink);">Live Dongle &amp; Smart Card I/O Activity</strong>
+          <button id="btn-refresh-activity" class="secondary sm" type="button">Refresh Log</button>
+        </div>
+        <div id="activity-log" class="feedback show" style="font-family:ui-monospace,monospace;font-size:12px;max-height:130px;overflow:auto;">No I/O activity yet. Turn on the Practice Dongle or run 1-Click Quick Test.</div>
       </div>
       <div class="adv-row" style="flex-direction:column;align-items:stretch;">
         <strong style="color:var(--ink);">Tier 4 Micro-VM &amp; Seamless RemoteApp Planner (for kernel-filter / anti-tamper drivers)</strong>
@@ -972,9 +994,13 @@ async function refresh() {
       wb.style.display = 'none';
     }
     $('wine-path-info').textContent = s.wine_path || 'Not installed yet';
+    $('wine-health-info').textContent = (s.wine_health_summary || '32-bit/VC++ status unavailable') +
+      (s.wine_health_hint ? ' — ' + s.wine_health_hint : '');
+    $('hw-ports-info').textContent = `hidraw: ${s.hidraw_count || 0} · LPT: ${s.parport_count || 0}`;
     $('ccid-info').textContent = s.pcscd_summary || 'Smart Card (PC/SC CCID) status unavailable';
     setWineButtonsDisabled(!!s.wine_installing);
     if (s.wine_installing && !winePollTimer) pollWineInstall();
+    if (document.body.classList.contains('advanced')) refreshActivity();
 
     const sw = $('sw-dongle');
     sw.className = 'switch' + (s.software_dongle_running ? ' on' : '');
@@ -1125,7 +1151,40 @@ $('btn-refresh').addEventListener('click', refresh);
 
 $('btn-mode').addEventListener('click', () => {
   document.body.classList.toggle('advanced');
-  $('btn-mode').textContent = document.body.classList.contains('advanced') ? 'Simple View' : 'Show Details';
+  const adv = document.body.classList.contains('advanced');
+  $('btn-mode').textContent = adv ? 'Simple View' : 'Show Details';
+  if (adv) refreshActivity();
+});
+
+async function refreshActivity() {
+  try {
+    const r = await api('/api/activity');
+    const ev = r.events || [];
+    $('activity-log').textContent = ev.length
+      ? ev.join('\n')
+      : 'No I/O activity yet. Turn on the Practice Dongle or run 1-Click Quick Test.';
+  } catch (e) {}
+}
+
+$('btn-refresh-activity').addEventListener('click', refreshActivity);
+
+$('btn-scan-lan').addEventListener('click', async () => {
+  const host = $('lan-host').value.trim();
+  const out = $('lan-results');
+  out.innerHTML = '<div class="muted-empty">Scanning licence servers...</div>';
+  try {
+    const r = await api('/api/discover?host=' + encodeURIComponent(host));
+    const list = r.servers || [];
+    if (!list.length) {
+      out.innerHTML = '<div class="muted-empty">No Sentinel, CodeMeter, Guardant, WibuKey, or MARX servers replied' + (host ? ' on localhost or ' + host : ' on localhost') + '.</div>';
+    } else {
+      out.innerHTML = list.map(s =>
+        `<div class="row-item"><div><div class="title">${s.name}</div><div class="sub">${s.host}:${s.port} (${s.service})</div></div><span class="pill live">${s.local ? 'Local' : 'LAN'}</span></div>`
+      ).join('');
+    }
+  } catch (e) {
+    out.innerHTML = '<div class="muted-empty">Scan failed.</div>';
+  }
 });
 
 $('tab-services').addEventListener('click', () => {
@@ -1244,6 +1303,28 @@ struct GuiServer::State {
     std::vector<std::string> wine_log;
     std::thread wine_thread;
 
+    // Live I/O activity monitor ring buffer (most recent 40 events).
+    std::vector<std::string> activity_log;
+
+    void log_activity_locked(const std::string& line) {
+        if (activity_log.size() >= 40) activity_log.erase(activity_log.begin());
+        activity_log.push_back(line);
+    }
+
+    static const char* msg_type_name(ipc::MessageType t) {
+        switch (t) {
+            case ipc::MessageType::Ping: return "Ping";
+            case ipc::MessageType::OpenDevice: return "OpenDevice";
+            case ipc::MessageType::Ioctl: return "DeviceIoControl";
+            case ipc::MessageType::CloseDevice: return "CloseDevice";
+            case ipc::MessageType::EnumInterfaces: return "SetupAPI Enum";
+            case ipc::MessageType::ReadFile: return "ReadFile";
+            case ipc::MessageType::WriteFile: return "WriteFile";
+            case ipc::MessageType::SmartCard: return "WinSCard";
+        }
+        return "IPC";
+    }
+
     void stop_dongle_locked() {
         if (!dongle_running) return;
         dongle_stop.store(true);
@@ -1257,6 +1338,7 @@ struct GuiServer::State {
         fs::remove(dongle_socket, ec);
         dongle.reset();
         dongle_running = false;
+        log_activity_locked("[dongle] Practice software dongle unplugged");
     }
 
     std::string start_dongle_locked() {
@@ -1280,6 +1362,7 @@ struct GuiServer::State {
         dongle_listen_fd = fd;
         dongle_stop.store(false);
         dongle_running = true;
+        log_activity_locked("[dongle] Practice software dongle plugged in (SOFT-0001)");
         SoftwareDongle* raw_dongle = dongle.get();
         dongle_thread = std::thread([this, raw_dongle]() {
             while (!dongle_stop.load()) {
@@ -1312,6 +1395,16 @@ struct GuiServer::State {
                     size_t consumed = 0;
                     if (!ipc::decode_message(frame, msg, consumed)) break;
                     ipc::Response resp = raw_dongle->handle(msg);
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        std::ostringstream ev;
+                        ev << "[ipc] " << msg_type_name(msg.type)
+                           << " code=0x" << std::hex << msg.ioctl_code << std::dec
+                           << " in=" << msg.payload.size() << "B"
+                           << " -> out=" << resp.payload.size() << "B"
+                           << (resp.status == NtStatus::Success ? " OK" : " ERR");
+                        log_activity_locked(ev.str());
+                    }
                     auto enc = ipc::encode(resp);
                     size_t sent = 0;
                     while (sent < enc.size()) {
@@ -1517,7 +1610,11 @@ void GuiServer::handle_client(int fd) {
 
     if (method == "GET" && path == "/api/status") {
         auto wine_plan = detect_wine_install_plan();
+        auto wine_health = inspect_wine_runtime_health();
         auto usb_st = inspect_usb_and_ccid_status();
+        auto hidraws = enumerate_hidraw();
+        auto parports = enumerate_parports();
+        auto compat_db = builtin_compat_db();
         bool wine_ok = wine_plan.wine_installed;
         bool usb_ok = path_exists("/sys/bus/usb/devices");
         bool kvm_ok = path_exists("/dev/kvm");
@@ -1551,6 +1648,12 @@ void GuiServer::handle_client(int fd) {
           << "\"wine_path\":\"" << json_escape(wine_plan.wine_path) << "\","
           << "\"wine_distro_manager\":\"" << json_escape(wine_plan.distro_manager) << "\","
           << "\"wine_summary\":\"" << json_escape(wine_plan.summary) << "\","
+          << "\"wine32_ready\":" << (wine_health.wine32_ready ? "true" : "false") << ","
+          << "\"vcrun_present\":" << (wine_health.vcrun_present ? "true" : "false") << ","
+          << "\"wine_health_summary\":\"" << json_escape(wine_health.summary) << "\","
+          << "\"wine_health_hint\":\"" << json_escape(wine_health.fix_hint) << "\","
+          << "\"hidraw_count\":" << hidraws.size() << ","
+          << "\"parport_count\":" << parports.size() << ","
           << "\"wine_installing\":" << (wine_installing ? "true" : "false") << ","
           << "\"usb_ok\":" << (usb_ok ? "true" : "false") << ","
           << "\"udev_ok\":" << (usb_st.udev_rule_installed ? "true" : "false") << ","
@@ -1568,13 +1671,17 @@ void GuiServer::handle_client(int fd) {
         for (size_t i = 0; i < devices.size(); ++i) {
             const auto& d = devices[i];
             auto c = classify(d);
+            std::string reason = c.reason;
+            if (auto hit = lookup_compat(compat_db, d.vendor_id, d.product_id)) {
+                reason = hit->note + " (" + c.reason + ")";
+            }
             std::string name = d.manufacturer.empty()
                                    ? (d.product.empty() ? "USB Device" : d.product)
                                    : d.manufacturer + " " + d.product;
             if (i) j << ",";
             j << "{\"name\":\"" << json_escape(name) << "\","
               << "\"tier\":\"" << json_escape(tier_name(c.tier)) << "\","
-              << "\"reason\":\"" << json_escape(c.reason) << "\"}";
+              << "\"reason\":\"" << json_escape(reason) << "\"}";
         }
         j << "],\"drivers\":[";
         for (size_t i = 0; i < drivers.size(); ++i) {
@@ -1606,6 +1713,43 @@ void GuiServer::handle_client(int fd) {
               << "\"exe_path\":\"" << json_escape(a.exe_path) << "\","
               << "\"wine_prefix\":\"" << json_escape(a.wine_prefix) << "\","
               << "\"bridge_dlls\":" << (a.bridge_dlls ? "true" : "false") << "}";
+        }
+        j << "]}";
+        send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
+    if (method == "GET" && path == "/api/activity") {
+        std::vector<std::string> evs;
+        {
+            std::lock_guard<std::mutex> lk(state_->mu);
+            evs = state_->activity_log;
+        }
+        std::ostringstream j;
+        j << "{\"events\":[";
+        for (size_t i = 0; i < evs.size(); ++i) {
+            if (i) j << ",";
+            j << "\"" << json_escape(evs[i]) << "\"";
+        }
+        j << "]}";
+        send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
+    if (method == "GET" && path == "/api/discover") {
+        std::vector<std::string> hosts;
+        std::string h = query_param(query, "host");
+        if (!h.empty()) hosts.push_back(h);
+        auto found = discover_licence_servers(hosts, 60);
+        std::ostringstream j;
+        j << "{\"servers\":[";
+        for (size_t i = 0; i < found.size(); ++i) {
+            if (i) j << ",";
+            j << "{\"host\":\"" << json_escape(found[i].host) << "\","
+              << "\"service\":\"" << json_escape(found[i].service) << "\","
+              << "\"name\":\"" << json_escape(found[i].name) << "\","
+              << "\"port\":" << found[i].port << ","
+              << "\"local\":" << (found[i].local ? "true" : "false") << "}";
         }
         j << "]}";
         send_http(fd, 200, "OK", "application/json", j.str());
@@ -1855,17 +1999,37 @@ void GuiServer::handle_client(int fd) {
         auto r5 = test_dongle.handle({ipc::MessageType::Ioctl, 5,
                                       0x0022A004u /* WINUSB_READ_PIPE */,
                                       {0x81, 16, 0, 0, 0}});
+        auto r6 = test_dongle.handle({ipc::MessageType::WriteFile, 6, 0,
+                                      {'P', 'W', '4', '1'}});
+        auto r7 = test_dongle.handle({ipc::MessageType::ReadFile, 7, 16, {}});
+        auto r8 = test_dongle.handle({ipc::MessageType::SmartCard, 8, 1 /* ListReaders */, {}});
+        auto r9 = test_dongle.handle({ipc::MessageType::SmartCard, 9, 3 /* Transmit */,
+                                      {0x00, 0xA4, 0x04, 0x00}});
+        bool scard_ok = r8.status == NtStatus::Success && !r8.payload.empty() &&
+                        r9.status == NtStatus::Success && r9.payload.size() >= 2 &&
+                        r9.payload[r9.payload.size() - 2] == 0x90 &&
+                        r9.payload[r9.payload.size() - 1] == 0x00;
         bool ok = r0.status == NtStatus::Success && !r0.payload.empty() &&
                   r1.status == NtStatus::Success &&
                   r2.status == NtStatus::Success &&
                   r3.status == NtStatus::Success &&
                   r4.status == NtStatus::Success &&
                   r5.status == NtStatus::Success &&
-                  std::string(r5.payload.begin(), r5.payload.end()) == "OK";
+                  std::string(r5.payload.begin(), r5.payload.end()) == "OK" &&
+                  r6.status == NtStatus::Success &&
+                  r7.status == NtStatus::Success &&
+                  std::string(r7.payload.begin(), r7.payload.end()) == "PW41" &&
+                  scard_ok;
         std::string serial(r2.payload.begin(), r2.payload.end());
+        {
+            std::lock_guard<std::mutex> lk(state_->mu);
+            state_->log_activity_locked(
+                ok ? "[test] 1-Click Quick Test OK (SetupAPI + IOCTL + WinUSB + HID + Read/WriteFile + WinSCard 90 00)"
+                   : "[test] 1-Click Quick Test FAILED");
+        }
         std::string msg = ok
             ? "All checks passed!\n• SetupAPI device discovery verified\n• Opened \\\\.\\SyntheticDongle (serial " +
-                  serial + ")\n• HID attributes & WinUSB pipe round-trip verified"
+                  serial + ")\n• HID attributes, WinUSB pipes & ReadFile/WriteFile verified\n• WinSCard PC/SC reader & APDU (90 00) verified"
             : "Quick test failed -- check your installation.";
         send_http(fd, 200, "OK", "application/json",
                   std::string("{\"ok\":") + (ok ? "true" : "false") +

@@ -85,6 +85,15 @@ void test_gui() {
     assert(rdp.find("\"ok\":true") != std::string::npos);
     assert(rdp.find("remoteapplicationmode") != std::string::npos);
 
+    std::string act = http_request(server.port(), "GET", "/api/activity");
+    assert(act.find("200 OK") != std::string::npos);
+    assert(act.find("\"events\":[") != std::string::npos);
+    assert(act.find("1-Click Quick Test OK") != std::string::npos);
+
+    std::string disc = http_request(server.port(), "GET", "/api/discover");
+    assert(disc.find("200 OK") != std::string::npos);
+    assert(disc.find("\"servers\":[") != std::string::npos);
+
     server.stop();
     assert(!server.running());
     std::cout << "gui: ok\n";

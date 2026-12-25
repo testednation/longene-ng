@@ -13,7 +13,10 @@
 #include "longene/synthetic.hpp"
 #include "../../wine-client/device_client.h"
 #include "longene/app_library.hpp"
+#include "longene/compat.hpp"
 #include "longene/gui.hpp"
+#include "longene/hw_backends.hpp"
+#include "longene/net_relay.hpp"
 #include "longene/usb.hpp"
 #include "longene/usb_setup.hpp"
 #include "longene/pe.hpp"
@@ -51,6 +54,10 @@ static void usage() {
         << "  longenectl fix-usb [--dry-run]     1-click USB dongle & serial udev permissions fix\n"
         << "  longenectl install-pcscd [--dry-run]  install Smart Card (CCID/winscard) support\n"
         << "  longenectl apps [list|add|remove|shortcut]  manage saved 1-click Windows apps\n"
+        << "  longenectl discover [host...]      scan localhost & LAN hosts for licence servers\n"
+        << "  longenectl share [--bind IP] [--port 19470] [--token <t>]  share local dongle over TCP\n"
+        << "  longenectl connect <host:port> [--token <t>]  connect local apps to a remote PlugWine host\n"
+        << "  longenectl hw-probe                list USB, hidraw, serial tty, parport + Compat DB recipes\n"
         << "  longenectl demo                    see a pretend dongle work, step by step (no hardware needed)\n"
         << "  longenectl software-dongle         plug in the pretend dongle for real programs to talk to\n"
         << "  longenectl probe                   list plugged-in USB devices in plain language\n"
@@ -183,6 +190,7 @@ static int cmd_doctor() {
     };
     std::string wine_bin = find_wine_binary();
     auto usb_st = inspect_usb_and_ccid_status();
+    auto wh = inspect_wine_runtime_health();
     std::cout << "PlugWine / longenectl doctor (" << kVersion << ")\n";
     line("USB sysfs", exists("/sys/bus/usb/devices"), "no USB bus visible");
     line("usbfs nodes", exists("/dev/bus/usb"), "Tier 2 USB backends need /dev/bus/usb");
@@ -190,6 +198,10 @@ static int cmd_doctor() {
          "run 'longenectl fix-usb' (or click 'Fix USB Permissions' in GUI)");
     line("Wine", !wine_bin.empty(),
          "run 'longenectl install-wine' (or '--portable' with no password)");
+    line("Wine 32-bit (WoW64/wine32)", wh.wine32_ready,
+         "optional for 32-bit Windows apps; install wine32 or Portable WoW64 Wine");
+    line("VC++ Runtime (vcrun)", wh.vcrun_present,
+         "optional; install via winetricks vcrun2022 if an app needs vcruntime140.dll");
     line("Smart Card (PC/SC CCID)", usb_st.pcscd_running,
          "optional for CCID dongles; run 'longenectl install-pcscd'");
     line("KVM", exists("/dev/kvm"), "Tier 4 micro-VM needs /dev/kvm");
@@ -203,7 +215,7 @@ static int cmd_doctor() {
     std::cout << "\n" << check_tier3_readiness().summary << "\n"
               << check_tier4_readiness("/dev", on_path("qemu-system-x86_64")).summary << "\n"
               << "\nReady for: 1-click GUI ('plugwine'), probe/plan/install/drivers, hosted drivers in the\n"
-                 "sandbox, WinUSB/HID/SetupAPI/serial shims. See docs/WINE_GAPS.md.\n";
+                 "sandbox, WinUSB/HID/SetupAPI/WinSCard/serial shims. See docs/WINE_GAPS.md.\n";
     return 0;
 }
 
@@ -300,7 +312,7 @@ static int cmd_apps(int argc, char** argv) {
         }
         for (const auto& a : apps) {
             std::cout << "  [" << a.id << "] " << a.name << " -> " << a.exe_path
-                      << (a.bridge_dlls ? " (WinUSB/HID/SetupAPI bridge)" : "") << "\n";
+                      << (a.bridge_dlls ? " (WinUSB/HID/SetupAPI/WinSCard bridge)" : "") << "\n";
         }
         return 0;
     }
@@ -342,6 +354,114 @@ static int cmd_apps(int argc, char** argv) {
     }
     std::cout << "Usage: longenectl apps [list | add <app.exe> [--name <n>] [--prefix <dir>] [--no-bridge] | remove <id> | shortcut <id>]\n";
     return 2;
+}
+
+static int cmd_discover(int argc, char** argv) {
+    std::vector<std::string> hosts;
+    for (int i = 2; i < argc; ++i) hosts.emplace_back(argv[i]);
+    auto found = discover_licence_servers(hosts);
+    if (found.empty()) {
+        std::cout << "No active licence servers found on 127.0.0.1"
+                  << (hosts.empty() ? "" : " or specified hosts") << ".\n";
+        return 0;
+    }
+    std::cout << "Discovered licence servers (" << found.size() << "):\n";
+    for (const auto& s : found) {
+        std::cout << "  " << s.host << ":" << s.port << "  " << s.name
+                  << " (" << s.service << ")" << (s.local ? " [local]" : " [LAN]")
+                  << "\n    bridge: plugwine service-shim --proxy " << s.port
+                  << " " << s.host << ":" << s.port << "\n";
+    }
+    return 0;
+}
+
+static int cmd_share(int argc, char** argv) {
+    std::string bind_ip = "0.0.0.0";
+    uint16_t port = 19470;
+    std::string token;
+    for (int i = 2; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--bind" && i + 1 < argc) bind_ip = argv[++i];
+        else if (a == "--port" && i + 1 < argc) port = static_cast<uint16_t>(std::stoi(argv[++i]));
+        else if (a == "--token" && i + 1 < argc) token = argv[++i];
+    }
+    RemoteBrokerServer srv;
+    std::string err = srv.start(bind_ip, port, default_broker_socket(), token);
+    if (!err.empty()) {
+        std::cout << "Could not start PlugWine share server: " << err << "\n";
+        return 1;
+    }
+    std::cout << "Sharing local PlugWine broker (" << default_broker_socket().string()
+              << ") on " << bind_ip << ":" << srv.port()
+              << (token.empty() ? " (no token)" : " (token protected)")
+              << "\nOn a remote Linux machine, run:\n"
+              << "  plugwine connect <this-ip>:" << srv.port()
+              << (token.empty() ? "" : " --token <token>") << "\n"
+              << "Press Ctrl-C to stop.\n" << std::flush;
+    for (;;) ::pause();
+    return 0;
+}
+
+static int cmd_connect(int argc, char** argv) {
+    if (argc < 3) {
+        std::cout << "Usage: longenectl connect <host:port> [--token <secret>]\n";
+        return 2;
+    }
+    std::string target = argv[2];
+    size_t colon = target.find(':');
+    if (colon == std::string::npos) {
+        std::cout << "Expected <host:port>, e.g. 192.168.1.50:19470\n";
+        return 2;
+    }
+    std::string host = target.substr(0, colon);
+    uint16_t port = static_cast<uint16_t>(std::stoi(target.substr(colon + 1)));
+    std::string token;
+    for (int i = 3; i < argc; ++i) {
+        if (std::string(argv[i]) == "--token" && i + 1 < argc) token = argv[++i];
+    }
+    RemoteBrokerClient cli;
+    std::string err = cli.start(default_broker_socket(), host, port, token);
+    if (!err.empty()) {
+        std::cout << "Could not start PlugWine remote relay: " << err << "\n";
+        return 1;
+    }
+    std::cout << "Connected local broker socket " << default_broker_socket().string()
+              << " -> " << host << ":" << port
+              << "\nWindows apps launched with 'plugwine run' will now use the remote dongle.\n"
+              << "Press Ctrl-C to disconnect.\n" << std::flush;
+    for (;;) ::pause();
+    return 0;
+}
+
+static int cmd_hw_probe() {
+    auto compat = builtin_compat_db();
+    auto usbs = enumerate_usb_sysfs();
+    auto hidraws = enumerate_hidraw();
+    auto serials = enumerate_serial();
+    auto parports = enumerate_parports();
+
+    std::cout << "PlugWine Hardware Probe (Compat DB: " << compat.size() << " known devices)\n\n";
+    std::cout << "[USB Devices: " << usbs.size() << "]\n";
+    for (const auto& d : usbs) {
+        char id[16];
+        std::snprintf(id, sizeof(id), "%04x:%04x", d.vendor_id, d.product_id);
+        std::cout << "  " << id << "  " << (d.product.empty() ? "(unnamed)" : d.product) << "\n";
+        if (auto c = lookup_compat(compat, d.vendor_id, d.product_id))
+            std::cout << "    Compat DB (Tier " << c->tier << "): " << c->note << "\n";
+    }
+    std::cout << "\n[HIDRaw Nodes (/dev/hidraw*): " << hidraws.size() << "]\n";
+    for (const auto& h : hidraws) {
+        char id[16];
+        std::snprintf(id, sizeof(id), "%04x:%04x", h.vendor_id, h.product_id);
+        std::cout << "  " << h.dev_path << "  " << id << "  " << h.name << "\n";
+    }
+    std::cout << "\n[USB Serial Ports: " << serials.size() << "]\n";
+    for (const auto& s : serials)
+        std::cout << "  /dev/" << s.tty << "  " << s.identity << "\n";
+    std::cout << "\n[Parallel Ports (/dev/parport*): " << parports.size() << "]\n";
+    for (const auto& p : parports)
+        std::cout << "  " << p.dev_path << "\n";
+    return 0;
 }
 
 
@@ -873,6 +993,10 @@ int main(int argc, char** argv) {
     if (cmd == "fix-usb") return cmd_fix_usb(argc, argv);
     if (cmd == "install-pcscd") return cmd_install_pcscd(argc, argv);
     if (cmd == "apps") return cmd_apps(argc, argv);
+    if (cmd == "discover") return cmd_discover(argc, argv);
+    if (cmd == "share") return cmd_share(argc, argv);
+    if (cmd == "connect") return cmd_connect(argc, argv);
+    if (cmd == "hw-probe") return cmd_hw_probe();
     if (cmd == "trace") return cmd_trace(argc, argv);
     if (cmd == "demo") return cmd_demo();
     if (cmd == "software-dongle") return cmd_software_dongle(argc, argv);
@@ -972,13 +1096,14 @@ int main(int argc, char** argv) {
         if (!target_is_x64 && !have_shim)
             std::cout << "Note: 32-bit Windows executable detected (32-bit shim not found); launching directly under Wine.\n";
 
-        // Optional WinUSB / HID / SetupAPI Wine override staging directory.
-        // WinUSB & HID override cleanly via WINEDLLOVERRIDES; SetupAPI is
-        // hooked strictly inside the target Windows app by longene_wine.dll
-        // via PLUGWINE_SETUPAPI_DLL so Wine's own wineboot/services stay clean.
+        // Optional WinUSB / HID / SetupAPI / WinSCard Wine override staging.
+        // WinUSB & HID override cleanly via WINEDLLOVERRIDES; SetupAPI &
+        // WinSCard are hooked strictly inside the target Windows app by
+        // longene_wine.dll so Wine's own wineboot/services stay clean.
         fs::path shim_stage_dir;
         std::string extra_overrides;
         std::string setupapi_win_path;
+        std::string winscard_win_path;
         if (bridge_dlls) {
             shim_stage_dir = fs::temp_directory_path() /
                              ("plugwine-shims-" + std::to_string(::getpid()));
@@ -1013,16 +1138,23 @@ int main(int argc, char** argv) {
                 setupapi_win_path = "Z:" + setup_src.string();
                 for (char& ch : setupapi_win_path) if (ch == '/') ch = '\\';
             }
+            fs::path scard_src =
+                self_dir / (target_is_x64 ? "winscard_longene.dll" : "winscard_longene32.dll");
+            if (fs::exists(scard_src, ec)) {
+                winscard_win_path = "Z:" + scard_src.string();
+                for (char& ch : winscard_win_path) if (ch == '/') ch = '\\';
+            }
         }
 
         // Start a localhost-only TCP -> Unix-socket bridge while Wine runs so
-        // longene_wine.dll / setupapi_longene.dll reach longened.
+        // longene_wine.dll / setupapi_longene.dll / winscard_longene.dll reach longened.
         fs::path broker_sock = default_broker_socket();
         int tcp_listener = -1;
         uint16_t tcp_port = 0;
         std::atomic<bool> bridge_stop{false};
         std::thread bridge_thread;
-        if (have_shim || !extra_overrides.empty() || !setupapi_win_path.empty()) {
+        if (have_shim || !extra_overrides.empty() || !setupapi_win_path.empty() ||
+            !winscard_win_path.empty()) {
             tcp_listener = ::socket(AF_INET, SOCK_STREAM, 0);
             if (tcp_listener >= 0) {
                 int yes = 1;
@@ -1107,6 +1239,8 @@ int main(int argc, char** argv) {
             command += " WINEPREFIX=" + quote(wine_prefix);
         if (!setupapi_win_path.empty())
             command += " PLUGWINE_SETUPAPI_DLL=" + quote(setupapi_win_path);
+        if (!winscard_win_path.empty())
+            command += " PLUGWINE_WINSCARD_DLL=" + quote(winscard_win_path);
         if (!extra_overrides.empty()) {
             std::string win_stage = "Z:" + shim_stage_dir.string();
             for (char& ch : win_stage) if (ch == '/') ch = '\\';

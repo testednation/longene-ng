@@ -8,31 +8,31 @@ PlugWine lets you run Windows dongle-protected and industrial-hardware applicati
 
 ### Option A — Universal Single-File Runner (Any 64-bit Linux Distro)
 ```bash
-chmod +x PlugWine-v4.0.0-x86_64.run
-./PlugWine-v4.0.0-x86_64.run
+chmod +x PlugWine-v4.1.0-x86_64.run
+./PlugWine-v4.1.0-x86_64.run
 ```
-Double-click or run it once — it unpacks into `~/.cache/plugwine-v4.0.0` and immediately opens the **PlugWine** 1-click GUI.
+Double-click or run it once — it unpacks into `~/.cache/plugwine-v4.1.0` and immediately opens the **PlugWine** 1-click GUI.
 
 ### Option B — Debian / Ubuntu (64-bit `.deb`, adds Applications Menu icon)
 ```bash
-sudo apt install ./plugwine-v4.0.0-linux-x86_64.deb
+sudo apt install ./plugwine-v4.1.0-linux-x86_64.deb
 ```
 Then click **PlugWine** in your Applications Menu (or run `plugwine`) to open the 1-click graphical interface — no terminal commands required! If Wine or USB permissions are missing, click **Install Wine Now** or **Fix USB Permissions** right inside the GUI.
 
 ### Option C — Portable Tarball (64-bit `x86_64` or 32-bit `i386`)
 ```bash
 # 64-bit Linux:
-tar -xzf plugwine-v4.0.0-linux-x86_64.tar.gz
-cd plugwine-4.0.0 && ./plugwine
+tar -xzf plugwine-v4.1.0-linux-x86_64.tar.gz
+cd plugwine-4.1.0 && ./plugwine
 
 # Or 32-bit Linux (i386, supports native 32-bit .sys drivers):
-tar -xzf plugwine-v4.0.0-linux-i386.tar.gz
-cd plugwine-4.0.0-i386 && ./plugwine
+tar -xzf plugwine-v4.1.0-linux-i386.tar.gz
+cd plugwine-4.1.0-i386 && ./plugwine
 ```
 
 ### Option D — Build From Source
 ```bash
-# 64-bit Linux + 64-bit & 32-bit Windows PE Wine/WinUSB/HID/SetupAPI shims:
+# 64-bit Linux + 64-bit & 32-bit Windows PE Wine/WinUSB/HID/SetupAPI/WinSCard shims:
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j
 
@@ -47,22 +47,27 @@ cmake --build build-i386 -j
 - **In the 1-click GUI (`plugwine`)**:
   - Click **Install Wine Now** (or **Portable (No Password)**) if Wine is missing.
   - Click **Fix USB Permissions** to install udev rules so real USB dongles work without `sudo`.
-  - Click **Browse...** in Step 3 to pick any `.exe`, keep **Auto-enable WinUSB, HID & SetupAPI hardware bridge DLLs** checked, and click **Save to My Apps** or **Menu Icon**.
+  - Click **Browse...** in Step 3 to pick any `.exe`, keep **Auto-enable WinUSB, HID, SetupAPI & WinSCard bridge DLLs** checked, and click **Save to My Apps** or **Menu Icon**.
+  - Click **Show Details** to view 32-bit WoW64/VC++ health, scan LAN licence servers, watch Live I/O Activity, or plan a Tier 4 Micro-VM.
   - Click **Export Report** in the top bar anytime to download a sanitized support report.
 - **From the terminal**:
 ```bash
-plugwine install-wine              # auto: system package manager, or portable fallback
-plugwine install-wine --portable   # self-contained download into ~/.local/share/longene-ng/wine/ (no password)
-plugwine fix-usb                   # install USB dongle & serial udev permissions
-plugwine install-pcscd             # optional: Smart Card (CCID / winscard) support
-plugwine trace --out report.txt    # sanitized diagnostic support report
-plugwine run --bridge-dlls App.exe # run with automatic WinUSB/HID/SetupAPI shims
+plugwine install-wine                       # auto: system package manager, or portable fallback
+plugwine install-wine --portable            # self-contained download into ~/.local/share/longene-ng/wine/ (no password)
+plugwine fix-usb                            # install USB dongle & serial udev permissions
+plugwine install-pcscd                      # optional: Smart Card (CCID / winscard) support
+plugwine discover [host...]                 # scan localhost + LAN for Sentinel, CodeMeter, Guardant, WibuKey, MARX
+plugwine hw-probe                           # inspect USB, hidraw, serial COM, parport LPT & Compat DB matches
+plugwine share --port 31990 --token SECRET  # share a local dongle broker over LAN
+plugwine connect <host>:31990 --token SECRET # attach a remote shared dongle to this workstation
+plugwine trace --out report.txt             # sanitized diagnostic support report
+plugwine run --bridge-dlls App.exe          # run with WinUSB/HID/SetupAPI/WinSCard + child-process propagation
 ```
 
 Check your machine readiness at any time:
 ```bash
 plugwine start    # beginner-friendly check + next steps
-plugwine doctor   # detailed host capabilities (USB, udev, Wine, CCID, KVM, VFIO, IOMMU)
+plugwine doctor   # detailed host capabilities (USB, udev, Wine/WoW64/VC++, CCID, KVM, VFIO, IOMMU)
 ```
 
 ---

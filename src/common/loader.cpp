@@ -3,6 +3,7 @@
 #include "longene/kernel.hpp"
 #include "longene/kmdf.hpp"
 #include "longene/memory.hpp"
+#include "longene/registry.hpp"
 #include "longene/urb.hpp"
 #include "../../headers/longene/driver_abi.h"
 
@@ -1006,16 +1007,131 @@ __attribute__((ms_abi)) int32_t shim_IoGetDeviceObjectPointer(
     if (dev_out) *dev_out = nullptr;
     return static_cast<int32_t>(NtStatus::ObjectNameNotFound);
 }
-__attribute__((ms_abi)) int32_t shim_ZwOpenKey(void** handle_out, uint32_t, void*) {
+struct WinObjectAttributes {
+    uint32_t Length;
+    void* RootDirectory;
+    LONGENE_UNICODE_STRING* ObjectName;
+    uint32_t Attributes;
+    void* SecurityDescriptor;
+    void* SecurityQualityOfService;
+};
+
+static std::mutex g_reg_handles_mu;
+static uintptr_t g_next_reg_handle = 0x52454700u;
+static std::unordered_map<void*, std::string> g_reg_handles;
+
+static std::string resolve_reg_oa(void* oa_ptr) {
+    if (!oa_ptr) return "";
+    auto* oa = static_cast<WinObjectAttributes*>(oa_ptr);
+    std::string sub = utf16_to_ascii(oa->ObjectName);
+    if (oa->RootDirectory) {
+        std::lock_guard<std::mutex> lk(g_reg_handles_mu);
+        if (auto it = g_reg_handles.find(oa->RootDirectory); it != g_reg_handles.end())
+            return sub.empty() ? it->second : it->second + "\\" + sub;
+    }
+    return sub;
+}
+
+__attribute__((ms_abi)) int32_t shim_ZwOpenKey(void** handle_out, uint32_t, void* oa) {
     if (handle_out) *handle_out = nullptr;
-    return static_cast<int32_t>(NtStatus::ObjectNameNotFound);
+    std::string key = resolve_reg_oa(oa);
+    if (key.empty() || !active_driver_registry().has_key(key))
+        return static_cast<int32_t>(NtStatus::ObjectNameNotFound);
+    std::lock_guard<std::mutex> lk(g_reg_handles_mu);
+    void* h = reinterpret_cast<void*>(++g_next_reg_handle);
+    g_reg_handles[h] = DriverRegistry::normalize_key(key);
+    if (handle_out) *handle_out = h;
+    return 0;
+}
+__attribute__((ms_abi)) int32_t shim_ZwCreateKey(
+    void** handle_out, uint32_t, void* oa, uint32_t, LONGENE_UNICODE_STRING*,
+    uint32_t, uint32_t* disposition) {
+    std::string key = resolve_reg_oa(oa);
+    if (key.empty()) return static_cast<int32_t>(NtStatus::InvalidParameter);
+    bool existed = active_driver_registry().has_key(key);
+    std::lock_guard<std::mutex> lk(g_reg_handles_mu);
+    void* h = reinterpret_cast<void*>(++g_next_reg_handle);
+    g_reg_handles[h] = DriverRegistry::normalize_key(key);
+    if (handle_out) *handle_out = h;
+    if (disposition) *disposition = existed ? 2u /* REG_OPENED_EXISTING_KEY */ : 1u /* REG_CREATED_NEW_KEY */;
+    return 0;
 }
 __attribute__((ms_abi)) int32_t shim_ZwQueryValueKey(
-    void*, LONGENE_UNICODE_STRING*, int, void*, uint32_t, uint32_t* res_len) {
+    void* handle, LONGENE_UNICODE_STRING* value_name, int info_class,
+    void* out_buf, uint32_t out_len, uint32_t* res_len) {
     if (res_len) *res_len = 0;
-    return static_cast<int32_t>(NtStatus::ObjectNameNotFound);
+    std::string key;
+    {
+        std::lock_guard<std::mutex> lk(g_reg_handles_mu);
+        auto it = g_reg_handles.find(handle);
+        if (it == g_reg_handles.end())
+            return static_cast<int32_t>(NtStatus::InvalidHandle);
+        key = it->second;
+    }
+    std::string name = utf16_to_ascii(value_name);
+    auto val = active_driver_registry().query(key, name);
+    if (!val) return static_cast<int32_t>(NtStatus::ObjectNameNotFound);
+
+    if (info_class == 2 /* KeyValuePartialInformation */) {
+        // Layout: TitleIndex(u32), Type(u32), DataLength(u32), Data[...]
+        uint32_t needed = 12u + static_cast<uint32_t>(val->data.size());
+        if (res_len) *res_len = needed;
+        if (!out_buf || out_len < needed)
+            return static_cast<int32_t>(NtStatus::BufferTooSmall);
+        auto* p = static_cast<uint8_t*>(out_buf);
+        uint32_t zero = 0;
+        uint32_t type = static_cast<uint32_t>(val->type);
+        uint32_t dlen = static_cast<uint32_t>(val->data.size());
+        std::memcpy(p + 0, &zero, 4);
+        std::memcpy(p + 4, &type, 4);
+        std::memcpy(p + 8, &dlen, 4);
+        if (!val->data.empty()) std::memcpy(p + 12, val->data.data(), val->data.size());
+        return 0;
+    }
+    // KeyValueFullInformation (class 1) or Basic
+    uint32_t needed = 20u + static_cast<uint32_t>(val->data.size());
+    if (res_len) *res_len = needed;
+    if (!out_buf || out_len < needed)
+        return static_cast<int32_t>(NtStatus::BufferTooSmall);
+    auto* p = static_cast<uint8_t*>(out_buf);
+    std::memset(p, 0, 20);
+    uint32_t type = static_cast<uint32_t>(val->type);
+    uint32_t data_off = 20u;
+    uint32_t dlen = static_cast<uint32_t>(val->data.size());
+    std::memcpy(p + 4, &type, 4);
+    std::memcpy(p + 8, &data_off, 4);
+    std::memcpy(p + 12, &dlen, 4);
+    if (!val->data.empty()) std::memcpy(p + 20, val->data.data(), val->data.size());
+    return 0;
 }
-__attribute__((ms_abi)) int32_t shim_ZwClose(void*) { return 0; }
+__attribute__((ms_abi)) int32_t shim_ZwSetValueKey(
+    void* handle, LONGENE_UNICODE_STRING* value_name, uint32_t, uint32_t type,
+    void* data, uint32_t data_len) {
+    std::string key;
+    {
+        std::lock_guard<std::mutex> lk(g_reg_handles_mu);
+        auto it = g_reg_handles.find(handle);
+        if (it == g_reg_handles.end())
+            return static_cast<int32_t>(NtStatus::InvalidHandle);
+        key = it->second;
+    }
+    std::string name = utf16_to_ascii(value_name);
+    if (type == 4 && data && data_len >= 4) {
+        uint32_t dv = 0;
+        std::memcpy(&dv, data, 4);
+        active_driver_registry().set_dword(key, name, dv);
+    } else if (data && data_len > 0) {
+        std::vector<uint8_t> bytes(static_cast<uint8_t*>(data),
+                                   static_cast<uint8_t*>(data) + data_len);
+        active_driver_registry().set_binary(key, name, std::move(bytes));
+    }
+    return 0;
+}
+__attribute__((ms_abi)) int32_t shim_ZwClose(void* handle) {
+    std::lock_guard<std::mutex> lk(g_reg_handles_mu);
+    g_reg_handles.erase(handle);
+    return 0;
+}
 __attribute__((ms_abi)) int32_t shim_RtlQueryRegistryValues(
     uint32_t, const uint16_t*, void*, void*, void*) {
     return static_cast<int32_t>(NtStatus::ObjectNameNotFound);
@@ -1736,7 +1852,9 @@ ShimRegistry ShimRegistry::with_builtins() {
     add("IoGetDeviceObjectPointer",
         reinterpret_cast<void*>(&shim_IoGetDeviceObjectPointer));
     add("ZwOpenKey", reinterpret_cast<void*>(&shim_ZwOpenKey));
+    add("ZwCreateKey", reinterpret_cast<void*>(&shim_ZwCreateKey));
     add("ZwQueryValueKey", reinterpret_cast<void*>(&shim_ZwQueryValueKey));
+    add("ZwSetValueKey", reinterpret_cast<void*>(&shim_ZwSetValueKey));
     add("ZwClose", reinterpret_cast<void*>(&shim_ZwClose));
     add("RtlQueryRegistryValues",
         reinterpret_cast<void*>(&shim_RtlQueryRegistryValues));

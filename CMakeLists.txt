@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(longene-ng VERSION 4.0.0 LANGUAGES C CXX)
+project(longene-ng VERSION 4.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,6 +54,9 @@ add_library(longene_common
   src/common/app_library.cpp
   src/common/usb_setup.cpp
   src/common/trace.cpp
+  src/common/hw_backends.cpp
+  src/common/registry.cpp
+  src/common/net_relay.cpp
   src/common/kernel.cpp
 )
 target_include_directories(longene_common PUBLIC include)
@@ -76,7 +79,7 @@ target_link_libraries(longene-host PRIVATE longene_common)
 
 # Wine-side PE shim DLLs + launchers (64-bit and 32-bit): built automatically
 # when mingw-w64 is present so `plugwine run <app.exe>` transparently routes
-# CreateFile/DeviceIoControl/WinUSB/HID/SetupAPI calls to longened.
+# CreateFile/ReadFile/WriteFile/DeviceIoControl/WinUSB/HID/SetupAPI/WinSCard calls.
 find_program(LONGENE_MINGW64_GCC x86_64-w64-mingw32-gcc)
 if(LONGENE_MINGW64_GCC)
   add_custom_command(
@@ -119,12 +122,21 @@ if(LONGENE_MINGW64_GCC)
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/setupapi_shim.c
     COMMENT "Building 64-bit SetupAPI Wine shim DLL (setupapi_longene.dll)"
   )
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/winscard_longene.dll
+    COMMAND ${LONGENE_MINGW64_GCC} -O2 -Wall -Wextra -shared
+            ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/winscard_shim.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/winscard_longene.dll -lws2_32
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/winscard_shim.c
+    COMMENT "Building 64-bit WinSCard Wine shim DLL (winscard_longene.dll)"
+  )
   add_custom_target(longene_wine_shim ALL
     DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/longene_wine.dll
             ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher.exe
             ${CMAKE_CURRENT_BINARY_DIR}/winusb_longene.dll
             ${CMAKE_CURRENT_BINARY_DIR}/hid_longene.dll
             ${CMAKE_CURRENT_BINARY_DIR}/setupapi_longene.dll
+            ${CMAKE_CURRENT_BINARY_DIR}/winscard_longene.dll
   )
 endif()
 
@@ -170,18 +182,27 @@ if(LONGENE_MINGW32_GCC)
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/setupapi_shim.c
     COMMENT "Building 32-bit SetupAPI Wine shim DLL (setupapi_longene32.dll)"
   )
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/winscard_longene32.dll
+    COMMAND ${LONGENE_MINGW32_GCC} -O2 -Wall -Wextra -shared -Wl,--kill-at
+            ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/winscard_shim.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/winscard_longene32.dll -lws2_32
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/wine-client/winscard_shim.c
+    COMMENT "Building 32-bit WinSCard Wine shim DLL (winscard_longene32.dll)"
+  )
   add_custom_target(longene_wine_shim32 ALL
     DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/longene_wine32.dll
             ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher32.exe
             ${CMAKE_CURRENT_BINARY_DIR}/winusb_longene32.dll
             ${CMAKE_CURRENT_BINARY_DIR}/hid_longene32.dll
             ${CMAKE_CURRENT_BINARY_DIR}/setupapi_longene32.dll
+            ${CMAKE_CURRENT_BINARY_DIR}/winscard_longene32.dll
   )
 endif()
 
 if(LONGENE_BUILD_TESTS)
   enable_testing()
-  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp tests/test_kernel.cpp tests/test_memory.cpp tests/test_inf.cpp tests/test_loader.cpp tests/test_broker.cpp tests/test_urb.cpp tests/test_sandbox_kmdf.cpp tests/test_ipc.cpp tests/test_wine_client.cpp wine-client/device_client.c tests/test_fuzz.cpp tests/test_tiers.cpp tests/test_vfio.cpp tests/test_compat.cpp tests/test_software_dongle.cpp tests/test_installer.cpp tests/test_extract.cpp tests/test_service_shim.cpp tests/test_daemon.cpp tests/test_supervisor.cpp tests/test_host_ipc.cpp tests/test_dispatch.cpp tests/test_serial.cpp tests/test_packaging.cpp tests/test_vm.cpp tests/test_gui.cpp tests/test_wine_installer.cpp tests/test_plugwine_features.cpp)
+  add_executable(longene-tests tests/test_classify.cpp tests/test_pe.cpp tests/test_irp.cpp tests/test_kernel.cpp tests/test_memory.cpp tests/test_inf.cpp tests/test_loader.cpp tests/test_broker.cpp tests/test_urb.cpp tests/test_sandbox_kmdf.cpp tests/test_ipc.cpp tests/test_wine_client.cpp wine-client/device_client.c tests/test_fuzz.cpp tests/test_tiers.cpp tests/test_vfio.cpp tests/test_compat.cpp tests/test_software_dongle.cpp tests/test_installer.cpp tests/test_extract.cpp tests/test_service_shim.cpp tests/test_daemon.cpp tests/test_supervisor.cpp tests/test_host_ipc.cpp tests/test_dispatch.cpp tests/test_serial.cpp tests/test_packaging.cpp tests/test_vm.cpp tests/test_gui.cpp tests/test_wine_installer.cpp tests/test_plugwine_features.cpp tests/test_v41_gaps.cpp)
   target_link_libraries(longene-tests PRIVATE longene_common)
   target_compile_definitions(longene-tests PRIVATE LONGENE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   # Tests use assert() with side effects; keep them live in release builds.
@@ -197,11 +218,13 @@ install(FILES
         ${CMAKE_CURRENT_BINARY_DIR}/winusb_longene.dll
         ${CMAKE_CURRENT_BINARY_DIR}/hid_longene.dll
         ${CMAKE_CURRENT_BINARY_DIR}/setupapi_longene.dll
+        ${CMAKE_CURRENT_BINARY_DIR}/winscard_longene.dll
         ${CMAKE_CURRENT_BINARY_DIR}/longene_wine32.dll
         ${CMAKE_CURRENT_BINARY_DIR}/longene_launcher32.exe
         ${CMAKE_CURRENT_BINARY_DIR}/winusb_longene32.dll
         ${CMAKE_CURRENT_BINARY_DIR}/hid_longene32.dll
         ${CMAKE_CURRENT_BINARY_DIR}/setupapi_longene32.dll
+        ${CMAKE_CURRENT_BINARY_DIR}/winscard_longene32.dll
         DESTINATION bin OPTIONAL)
 install(FILES README.md LICENSES.md COPYING.LGPL-2.1 COPYING.GPL-2.0
         DESTINATION share/doc/longene-ng)

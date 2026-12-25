@@ -22,6 +22,9 @@ enum class MessageType : uint16_t {
     CloseDevice = 3,
     Ping = 4,
     EnumInterfaces = 5,  // payload: optional GUID string; reply: path|vid:pid|guid|name lines
+    ReadFile = 6,        // ioctl_code: max bytes to read; reply: raw bytes
+    WriteFile = 7,       // payload: bytes to write; reply: 4-byte LE written count
+    SmartCard = 8,       // ioctl_code: 1=ListReaders, 2=Connect, 3=Transmit, 4=Disconnect
 };
 
 struct Message {

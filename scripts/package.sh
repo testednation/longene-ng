@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")/.."
 OUT="${1:-dist}"
 VERSION="$(grep -o '"[0-9]*\.[0-9]*\.[0-9]*"' include/longene/version.hpp | head -1 | tr -d '"')"
-SHIMS="longene_wine.dll longene_launcher.exe winusb_longene.dll hid_longene.dll setupapi_longene.dll longene_wine32.dll longene_launcher32.exe winusb_longene32.dll hid_longene32.dll setupapi_longene32.dll"
+SHIMS="longene_wine.dll longene_launcher.exe winusb_longene.dll hid_longene.dll setupapi_longene.dll winscard_longene.dll longene_wine32.dll longene_launcher32.exe winusb_longene32.dll hid_longene32.dll setupapi_longene32.dll winscard_longene32.dll"
 
 cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build build-release -j

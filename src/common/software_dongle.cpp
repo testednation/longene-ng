@@ -101,6 +101,72 @@ ipc::Response SoftwareDongle::handle(const ipc::Message& message) {
             open_ = false;
             response.status = NtStatus::Success;
             return response;
+        case ipc::MessageType::WriteFile: {
+            if (!plugged_in_)
+                return fail(NtStatus::DeviceRemoved,
+                            "the software dongle was unplugged");
+            if (!open_)
+                return fail(NtStatus::InvalidHandle,
+                            "open the device before writing to it");
+            last_hid_report_ = message.payload;
+            uint32_t written = static_cast<uint32_t>(message.payload.size());
+            response.payload.resize(4);
+            std::memcpy(response.payload.data(), &written, 4);
+            response.status = NtStatus::Success;
+            return response;
+        }
+        case ipc::MessageType::ReadFile: {
+            if (!plugged_in_)
+                return fail(NtStatus::DeviceRemoved,
+                            "the software dongle was unplugged");
+            if (!open_)
+                return fail(NtStatus::InvalidHandle,
+                            "open the device before reading from it");
+            std::vector<uint8_t> data =
+                !last_hid_report_.empty()
+                    ? last_hid_report_
+                    : std::vector<uint8_t>(serial_.begin(), serial_.end());
+            if (message.ioctl_code > 0 && data.size() > message.ioctl_code)
+                data.resize(message.ioctl_code);
+            response.payload = std::move(data);
+            response.status = NtStatus::Success;
+            return response;
+        }
+        case ipc::MessageType::SmartCard: {
+            // 1 = ListReaders, 2 = Connect (ATR), 3 = Transmit (APDU echo + 90 00), 4 = Disconnect
+            if (message.ioctl_code == 1) {
+                if (plugged_in_) {
+                    std::string reader = "PlugWine Practice CCID Reader (" + serial_ + ")";
+                    response.payload.assign(reader.begin(), reader.end());
+                    response.payload.push_back('\0');
+                    response.payload.push_back('\0');
+                }
+                response.status = NtStatus::Success;
+                return response;
+            }
+            if (!plugged_in_)
+                return fail(NtStatus::DeviceNotConnected, "no CCID smart card inserted");
+            if (message.ioctl_code == 2) {
+                // Synthetic ISO 7816 ATR ("PWLN").
+                response.payload = {0x3b, 0x67, 0x00, 0x00, 0x50, 0x57, 0x4c, 0x4e, 0x00, 0x00, 0x00};
+                response.status = NtStatus::Success;
+                return response;
+            }
+            if (message.ioctl_code == 3) {
+                // Synthetic APDU response: echo payload bytes (or serial) + SW1/SW2 0x90 0x00.
+                if (message.payload.size() >= 5) {
+                    response.payload.assign(serial_.begin(), serial_.end());
+                } else {
+                    response.payload = message.payload;
+                }
+                response.payload.push_back(0x90);
+                response.payload.push_back(0x00);
+                response.status = NtStatus::Success;
+                return response;
+            }
+            response.status = NtStatus::Success;
+            return response;
+        }
         case ipc::MessageType::Ioctl: {
             if (!plugged_in_)
                 return fail(NtStatus::DeviceRemoved,
