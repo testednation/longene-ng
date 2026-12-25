@@ -121,6 +121,7 @@ Response dispatch(const Message& message, const IoctlHandler& handler) {
         case MessageType::OpenDevice:
         case MessageType::CloseDevice:
         case MessageType::Ioctl:
+        case MessageType::EnumInterfaces:
             if (!handler) {
                 response.status = NtStatus::DeviceNotConnected;
                 response.message = "no device is ready yet -- plug it in "

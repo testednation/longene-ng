@@ -17,10 +17,11 @@ constexpr uint16_t kVersion = 1;
 constexpr size_t kMaxPayload = 16u * 1024 * 1024;
 
 enum class MessageType : uint16_t {
-    OpenDevice = 1,    // payload: device name (UTF-8)
-    Ioctl = 2,         // payload: input buffer; header carries code
+    OpenDevice = 1,      // payload: device name (UTF-8)
+    Ioctl = 2,           // payload: input buffer; header carries code
     CloseDevice = 3,
     Ping = 4,
+    EnumInterfaces = 5,  // payload: optional GUID string; reply: path|vid:pid|guid|name lines
 };
 
 struct Message {

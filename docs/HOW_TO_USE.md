@@ -1,31 +1,38 @@
-# How to Use Longene-ng
+# How to Use PlugWine (powered by Longene-ng)
 
-Longene-ng lets you run Windows dongle-protected and industrial-hardware applications on Linux (64-bit `x86_64` and 32-bit `i386`) without rebooting into Windows and without loading untrusted `.sys` drivers into the Linux kernel.
+PlugWine lets you run Windows dongle-protected and industrial-hardware applications on Linux (64-bit `x86_64` and 32-bit `i386`) without rebooting into Windows and without loading untrusted `.sys` drivers into the Linux kernel.
 
 ---
 
 ## 1. Install & Open the 1-Click GUI (Easiest Way)
 
-### Option A — Debian / Ubuntu (64-bit `.deb`, adds Start Menu icon)
+### Option A — Universal Single-File Runner (Any 64-bit Linux Distro)
 ```bash
-sudo apt install ./longene-ng-v3.10.0-linux-x86_64.deb
+chmod +x PlugWine-v4.0.0-x86_64.run
+./PlugWine-v4.0.0-x86_64.run
 ```
-Then click **Longene-ng** in your Applications Menu (or run `longenectl gui`) to open the 1-click graphical interface — no terminal commands required! If Wine is not installed yet, click **Install Wine Now** (or **Portable (No Password)**) right inside the GUI banner.
+Double-click or run it once — it unpacks into `~/.cache/plugwine-v4.0.0` and immediately opens the **PlugWine** 1-click GUI.
 
-### Option B — Portable Tarball (64-bit `x86_64` or 32-bit `i386`)
+### Option B — Debian / Ubuntu (64-bit `.deb`, adds Applications Menu icon)
+```bash
+sudo apt install ./plugwine-v4.0.0-linux-x86_64.deb
+```
+Then click **PlugWine** in your Applications Menu (or run `plugwine`) to open the 1-click graphical interface — no terminal commands required! If Wine or USB permissions are missing, click **Install Wine Now** or **Fix USB Permissions** right inside the GUI.
+
+### Option C — Portable Tarball (64-bit `x86_64` or 32-bit `i386`)
 ```bash
 # 64-bit Linux:
-tar -xzf longene-ng-v3.10.0-linux-x86_64.tar.gz
-cd longene-ng-3.10.0 && ./longenectl gui
+tar -xzf plugwine-v4.0.0-linux-x86_64.tar.gz
+cd plugwine-4.0.0 && ./plugwine
 
-# Or 32-bit Linux (i386):
-tar -xzf longene-ng-v3.10.0-linux-i386.tar.gz
-cd longene-ng-3.10.0-i386 && ./longenectl gui
+# Or 32-bit Linux (i386, supports native 32-bit .sys drivers):
+tar -xzf plugwine-v4.0.0-linux-i386.tar.gz
+cd plugwine-4.0.0-i386 && ./plugwine
 ```
 
-### Option C — Build From Source
+### Option D — Build From Source
 ```bash
-# 64-bit Linux + 64-bit & 32-bit Windows PE Wine shims:
+# 64-bit Linux + 64-bit & 32-bit Windows PE Wine/WinUSB/HID/SetupAPI shims:
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j
 
@@ -36,21 +43,26 @@ cmake -S . -B build-i386 -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 cmake --build build-i386 -j
 ```
 
-### Installing Wine Inline (If Not Already Installed)
-If Wine is missing on your system, Longene-ng can install it automatically:
-- **In the 1-click GUI (`longenectl gui`)**: an amber banner appears automatically at the top with **Install Wine Now** (uses `apt`/`dnf`/`pacman`/`zypper` via `pkexec` or falls back to portable) and **Portable (No Password)** (downloads a self-contained Wine build into `~/.local/share/longene-ng/wine/`).
+### Installing Wine, USB Permissions & Smart Card Support Inline
+- **In the 1-click GUI (`plugwine`)**:
+  - Click **Install Wine Now** (or **Portable (No Password)**) if Wine is missing.
+  - Click **Fix USB Permissions** to install udev rules so real USB dongles work without `sudo`.
+  - Click **Browse...** in Step 3 to pick any `.exe`, keep **Auto-enable WinUSB, HID & SetupAPI hardware bridge DLLs** checked, and click **Save to My Apps** or **Menu Icon**.
+  - Click **Export Report** in the top bar anytime to download a sanitized support report.
 - **From the terminal**:
 ```bash
-longenectl install-wine              # auto: system package manager, or portable fallback
-longenectl install-wine --portable   # self-contained download into ~/.local/share/longene-ng/wine/ (no password)
-longenectl install-wine --dry-run    # preview what would be installed without downloading
+plugwine install-wine              # auto: system package manager, or portable fallback
+plugwine install-wine --portable   # self-contained download into ~/.local/share/longene-ng/wine/ (no password)
+plugwine fix-usb                   # install USB dongle & serial udev permissions
+plugwine install-pcscd             # optional: Smart Card (CCID / winscard) support
+plugwine trace --out report.txt    # sanitized diagnostic support report
+plugwine run --bridge-dlls App.exe # run with automatic WinUSB/HID/SetupAPI shims
 ```
-Running `longenectl run MyApp.exe` in a terminal when Wine is missing will also prompt to download/install Wine inline and continue launching your app.
 
 Check your machine readiness at any time:
 ```bash
-longenectl start    # beginner-friendly check + next steps
-longenectl doctor   # detailed host capabilities (USB, Wine, KVM, VFIO, IOMMU)
+plugwine start    # beginner-friendly check + next steps
+plugwine doctor   # detailed host capabilities (USB, udev, Wine, CCID, KVM, VFIO, IOMMU)
 ```
 
 ---

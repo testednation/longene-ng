@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PlugWine
+GenericName=Windows Hardware & Dongle Bridge
+Comment=Plug Windows USB dongles, software keys, and industrial hardware into Linux with 1 click
+Exec=plugwine
+Icon=plugwine
+Terminal=false
+Categories=Utility;System;
+Keywords=wine;dongle;usb;windows;hardware;driver;plugwine;longene;
+StartupNotify=true

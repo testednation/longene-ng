@@ -2149,6 +2149,33 @@ std::optional<LoadedDriver> LoadedDriver::load(const std::vector<uint8_t>& bytes
         }
     }
 
+    if (!cookie_initialized && !pe32_plus) {
+        constexpr uint32_t kDefaultGsCookie32 = 0xbb40e64eU;
+        uint32_t cookie32 = static_cast<uint32_t>(make_cookie());
+        if (cookie32 == 0 || cookie32 == kDefaultGsCookie32) cookie32 = 0x50574c4eU;
+        for (const auto& sec : sections) {
+            if ((sec.characteristics & 0x80000000) == 0) continue;
+            if (sec.characteristics & 0x20000000) continue;
+            size_t span = sec.virtual_size ? sec.virtual_size : sec.raw_size;
+            if (sec.virtual_address + span > driver.image_size_) continue;
+            for (size_t off = 0; off + 4 <= span; off += 4) {
+                uint32_t v = 0;
+                std::memcpy(&v, image + sec.virtual_address + off, 4);
+                if (v == kDefaultGsCookie32) {
+                    std::memcpy(image + sec.virtual_address + off, &cookie32, 4);
+                    if (off + 8 <= span) {
+                        uint32_t comp = ~cookie32;
+                        uint32_t next_v = 0;
+                        std::memcpy(&next_v, image + sec.virtual_address + off + 4, 4);
+                        if (next_v == 0 || next_v == ~kDefaultGsCookie32)
+                            std::memcpy(image + sec.virtual_address + off + 4, &comp, 4);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
     // Page protections from section characteristics; never W+X.
     mprotect(base, driver.image_size_, PROT_READ);
     for (const auto& sec : sections) {
@@ -2168,15 +2195,7 @@ std::optional<LoadedDriver> LoadedDriver::load(const std::vector<uint8_t>& bytes
 
 std::optional<int32_t> LoadedDriver::call_driver_entry(
     void* driver_object, const char16_t* registry_path) {
-#if defined(__x86_64__)
-    if (!base_ || machine_ != 0x8664 || !is_pe32_plus_) return std::nullopt;
-    using TlsCallback = __attribute__((ms_abi)) void (*)(void*, uint32_t, void*);
-    for (uint32_t rva : tls_callbacks_) {
-        auto cb = reinterpret_cast<TlsCallback>(
-            static_cast<uint8_t*>(base_) + rva);
-        cb(base_, 1 /*DLL_PROCESS_ATTACH*/, nullptr);
-    }
-    // Build a genuine Windows x64 UNICODE_STRING for RegistryPath so real
+    // Build a genuine Windows UNICODE_STRING for RegistryPath so real
     // drivers reading RegistryPath->Length / RegistryPath->Buffer succeed.
     LONGENE_UNICODE_STRING reg_us{};
     std::vector<uint16_t> reg_buf;
@@ -2190,9 +2209,30 @@ std::optional<int32_t> LoadedDriver::call_driver_entry(
         reg_us.MaximumLength = static_cast<uint16_t>((len + 1) * 2);
         reg_us.Buffer = reg_buf.data();
     }
+#if defined(__x86_64__)
+    if (!base_ || machine_ != 0x8664 || !is_pe32_plus_) return std::nullopt;
+    using TlsCallback = __attribute__((ms_abi)) void (*)(void*, uint32_t, void*);
+    for (uint32_t rva : tls_callbacks_) {
+        auto cb = reinterpret_cast<TlsCallback>(
+            static_cast<uint8_t*>(base_) + rva);
+        cb(base_, 1 /*DLL_PROCESS_ATTACH*/, nullptr);
+    }
     using DriverEntry =
         __attribute__((ms_abi)) int32_t (*)(void*, LONGENE_UNICODE_STRING*);
     auto entry = reinterpret_cast<DriverEntry>(
+        static_cast<uint8_t*>(base_) + entry_rva_);
+    return entry(driver_object, &reg_us);
+#elif defined(__i386__)
+    if (!base_ || machine_ != 0x014c || is_pe32_plus_) return std::nullopt;
+    using TlsCallback32 = __attribute__((stdcall)) void (*)(void*, uint32_t, void*);
+    for (uint32_t rva : tls_callbacks_) {
+        auto cb = reinterpret_cast<TlsCallback32>(
+            static_cast<uint8_t*>(base_) + rva);
+        cb(base_, 1 /*DLL_PROCESS_ATTACH*/, nullptr);
+    }
+    using DriverEntry32 =
+        __attribute__((stdcall)) int32_t (*)(void*, LONGENE_UNICODE_STRING*);
+    auto entry = reinterpret_cast<DriverEntry32>(
         static_cast<uint8_t*>(base_) + entry_rva_);
     return entry(driver_object, &reg_us);
 #else

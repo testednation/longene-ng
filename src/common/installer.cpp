@@ -2,7 +2,11 @@
 #include "longene/pe.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <fcntl.h>
 #include <set>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace longene {
 namespace {
@@ -1564,6 +1568,120 @@ bool extract_pe_resources(const std::vector<uint8_t>& bytes,
                            out_dir, options, result);
 }
 
+std::string find_tool_on_path(const char* prog) {
+    const char* raw = std::getenv("PATH");
+    if (!raw || !*raw) return "";
+    std::string p(raw);
+    size_t start = 0;
+    while (start <= p.size()) {
+        size_t colon = p.find(':', start);
+        std::string dir =
+            p.substr(start, colon == std::string::npos ? std::string::npos
+                                                       : colon - start);
+        if (!dir.empty()) {
+            fs::path cand = fs::path(dir) / prog;
+            if (::access(cand.c_str(), X_OK) == 0) return cand.string();
+        }
+        if (colon == std::string::npos) break;
+        start = colon + 1;
+    }
+    return "";
+}
+
+bool run_unpacker_argv(const std::vector<std::string>& argv) {
+    if (argv.empty()) return false;
+    pid_t pid = ::fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDOUT_FILENO);
+            ::dup2(devnull, STDERR_FILENO);
+            ::close(devnull);
+        }
+        std::vector<char*> cargv;
+        cargv.reserve(argv.size() + 1);
+        for (const auto& a : argv) cargv.push_back(const_cast<char*>(a.c_str()));
+        cargv.push_back(nullptr);
+        ::execvp(cargv[0], cargv.data());
+        ::_exit(127);
+    }
+    int st = 0;
+    ::waitpid(pid, &st, 0);
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+// Safe read-only fallback unpacker for LZX CAB, LZMA NSIS, 7z SFX, and Inno
+// installers when built-in pure-C++ parsers cannot decompress a stream.
+// Runs host archivers (7z / cabextract / innoextract) via fork/execvp into a
+// private staging directory and sanitizes every output path before copying.
+bool extract_via_safe_tools(const std::vector<uint8_t>& bytes,
+                            const std::string& kind,
+                            const std::string& out_dir,
+                            const ExtractOptions& options,
+                            ExtractResult& result) {
+    if (bytes.size() < 64) return false;
+    bool looks_7z = std::memcmp(bytes.data(), "7z\xbc\xaf'\x1c", 6) == 0;
+    bool looks_cab = std::memcmp(bytes.data(), "MSCF", 4) == 0;
+    bool looks_pe = bytes[0] == 'M' && bytes[1] == 'Z';
+    if (!looks_7z && !looks_cab && !looks_pe) return false;
+
+    std::string tool_7z = find_tool_on_path("7z");
+    std::string tool_cab = find_tool_on_path("cabextract");
+    std::string tool_inno = find_tool_on_path("innoextract");
+    if (tool_7z.empty() && tool_cab.empty() && tool_inno.empty()) return false;
+
+    std::error_code ec;
+    fs::path tmp_root = fs::temp_directory_path() /
+                        ("plugwine-unpack-" + std::to_string(::getpid()));
+    fs::remove_all(tmp_root, ec);
+    fs::path stage = tmp_root / "stage";
+    fs::create_directories(stage, ec);
+    fs::path src_file = tmp_root / "input.bin";
+    {
+        std::ofstream sf(src_file, std::ios::binary | std::ios::trunc);
+        if (!sf) { fs::remove_all(tmp_root, ec); return false; }
+        sf.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+    }
+
+    bool ok = false;
+    if (looks_cab && !tool_cab.empty())
+        ok = run_unpacker_argv({tool_cab, "-q", "-d", stage.string(), src_file.string()});
+    if (!ok && kind.find("Inno") != std::string::npos && !tool_inno.empty())
+        ok = run_unpacker_argv({tool_inno, "-s", "-d", stage.string(), src_file.string()});
+    if (!ok && !tool_7z.empty())
+        ok = run_unpacker_argv({tool_7z, "x", "-y", "-bd", "-o" + stage.string(), src_file.string()});
+
+    std::vector<CabFile> collected;
+    uint64_t total_bytes = 0;
+    if (ok) {
+        for (const auto& entry : fs::recursive_directory_iterator(stage, ec)) {
+            if (entry.is_symlink(ec) || !entry.is_regular_file(ec)) continue;
+            auto rel = fs::relative(entry.path(), stage, ec).generic_string();
+            bool is_dir = false;
+            std::string safe = safe_entry_name(rel, is_dir);
+            if (safe.empty() || is_dir) continue;
+            auto sz = entry.file_size(ec);
+            if (ec || sz > options.max_entry_bytes ||
+                total_bytes + sz > options.max_total_bytes ||
+                collected.size() >= options.max_entries)
+                continue;
+            std::ifstream in(entry.path(), std::ios::binary);
+            if (!in) continue;
+            std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)),
+                                      std::istreambuf_iterator<char>());
+            total_bytes += data.size();
+            collected.push_back({std::move(safe), std::move(data)});
+        }
+    }
+    fs::remove_all(tmp_root, ec);
+    if (collected.empty()) return false;
+    return write_cab_files(std::move(collected),
+                           kind + " (unpacked safely without running vendor code)",
+                           out_dir, options, result);
+}
+
 }  // namespace
 
 ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
@@ -1584,6 +1702,8 @@ ExtractResult extract_installer(const std::vector<uint8_t>& bytes,
         if (extract_inno(bytes, out_dir, options, result)) return result;
         if (extract_cabs(bytes, out_dir, options, result)) return result;
         if (extract_pe_resources(bytes, out_dir, options, result))
+            return result;
+        if (extract_via_safe_tools(bytes, report.kind, out_dir, options, result))
             return result;
         result.supported = false;
         result.explanation =

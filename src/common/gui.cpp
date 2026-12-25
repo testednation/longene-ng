@@ -1,5 +1,6 @@
 #include "longene/gui.hpp"
 
+#include "longene/app_library.hpp"
 #include "longene/broker.hpp"
 #include "longene/classify.hpp"
 #include "longene/installer.hpp"
@@ -9,11 +10,16 @@
 #include "longene/store.hpp"
 #include "longene/synthetic.hpp"
 #include "longene/tiers.hpp"
+#include "longene/trace.hpp"
 #include "longene/usb.hpp"
+#include "longene/usb_setup.hpp"
 #include "longene/version.hpp"
+#include "longene/vm.hpp"
 #include "longene/wine_installer.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -128,6 +134,17 @@ std::string safe_basename(const std::string& name) {
     return out;
 }
 
+bool ends_with_ci(const std::string& s, const char* suf) {
+    size_t sl = std::strlen(suf);
+    if (s.size() < sl) return false;
+    for (size_t i = 0; i < sl; ++i) {
+        if (std::tolower(static_cast<unsigned char>(s[s.size() - sl + i])) !=
+            std::tolower(static_cast<unsigned char>(suf[i])))
+            return false;
+    }
+    return true;
+}
+
 bool send_all(int fd, const void* buf, size_t len) {
     const auto* p = static_cast<const uint8_t*>(buf);
     while (len > 0) {
@@ -140,26 +157,28 @@ bool send_all(int fd, const void* buf, size_t len) {
 }
 
 void send_http(int fd, int status, const char* status_text,
-               const char* content_type, const std::string& body) {
+               const char* content_type, const std::string& body,
+               const std::string& extra_headers = "") {
     std::ostringstream hdr;
     hdr << "HTTP/1.1 " << status << " " << status_text << "\r\n"
         << "Content-Type: " << content_type << "\r\n"
         << "Content-Length: " << body.size() << "\r\n"
         << "Cache-Control: no-store\r\n"
+        << extra_headers
         << "Connection: close\r\n\r\n";
     std::string h = hdr.str();
     send_all(fd, h.data(), h.size());
     if (!body.empty()) send_all(fd, body.data(), body.size());
 }
 
-// Tiny embedded 1-click beginner UI (pure HTML/CSS/JS, works 100% offline).
+// PlugWine 1-click beginner UI (zero external dependencies, 100% offline).
 const char* kGuiHtml = R"HTML(<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Longene-ng — 1-Click Windows Dongle Helper</title>
-<meta name="description" content="Run Windows USB dongles, software keys, and industrial hardware apps on Linux with one click.">
+<title>PlugWine — 1-Click Windows Hardware &amp; Dongle Bridge</title>
+<meta name="description" content="Plug Windows USB dongles, software keys, and industrial hardware straight into Linux with one click.">
 <style>
   :root {
     --bg: #f5f4f0;
@@ -172,6 +191,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     --accent: #0f766e;
     --accent-hover: #0d625b;
     --accent-soft: #eaf6f4;
+    --wine: #9f1239;
     --ok: #15803d;
     --ok-soft: #ecfdf3;
     --warn: #b45309;
@@ -192,16 +212,17 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     -webkit-font-smoothing: antialiased;
   }
   .shell {
-    max-width: 960px;
+    max-width: 980px;
     margin: 0 auto;
-    padding: 28px 24px 56px;
+    padding: 24px 24px 52px;
   }
   header.topbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 28px;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 22px;
   }
   .brand {
     display: flex;
@@ -212,7 +233,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     width: 46px;
     height: 46px;
     border-radius: 13px;
-    background: linear-gradient(145deg, #0f766e, #0e4f5c);
+    background: linear-gradient(145deg, #0f766e, #134e4a);
     display: grid;
     place-items: center;
     box-shadow: 0 4px 12px rgba(15,118,110,0.22);
@@ -220,9 +241,21 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   }
   .brand h1 {
     margin: 0;
-    font-size: 21px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .brand h1 .sub-badge {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: #eceae3;
+    padding: 2px 8px;
+    border-radius: 999px;
+    letter-spacing: 0;
   }
   .brand p {
     margin: 2px 0 0;
@@ -232,7 +265,8 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   .top-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .status-chip {
     display: inline-flex;
@@ -261,7 +295,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     background: var(--surface);
     border: 1px solid var(--border);
     color: var(--muted);
-    padding: 7px 13px;
+    padding: 7px 12px;
     border-radius: 10px;
     font-size: 13px;
     font-weight: 600;
@@ -278,29 +312,29 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     border: 1px solid var(--border);
     border-radius: var(--radius);
     box-shadow: var(--shadow);
-    padding: 20px 24px;
+    padding: 16px 20px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 16px;
-    margin-bottom: 22px;
+    gap: 14px;
+    margin-bottom: 18px;
   }
   .checks {
     display: flex;
     flex-wrap: wrap;
-    gap: 18px;
+    gap: 16px;
   }
   .check-item {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     font-size: 13.5px;
     font-weight: 500;
   }
   .check-badge {
-    width: 22px;
-    height: 22px;
+    width: 21px;
+    height: 21px;
     border-radius: 50%;
     display: grid;
     place-items: center;
@@ -312,7 +346,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   .grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 20px;
+    gap: 18px;
   }
   @media (max-width: 780px) {
     .grid { grid-template-columns: 1fr; }
@@ -322,46 +356,46 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     border: 1px solid var(--border);
     border-radius: var(--radius);
     box-shadow: var(--shadow);
-    padding: 24px;
+    padding: 22px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
   }
   .card.wide {
     grid-column: 1 / -1;
   }
   .step-label {
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--accent);
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
   .card h2 {
     margin: 0;
-    font-size: 18px;
+    font-size: 17.5px;
     font-weight: 700;
     letter-spacing: -0.015em;
   }
   .card-desc {
     margin: 0;
-    font-size: 14px;
+    font-size: 13.5px;
     color: var(--muted);
   }
   .btn-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px;
     align-items: center;
   }
   button.primary {
     background: var(--accent);
     color: #fff;
     border: none;
-    border-radius: 11px;
-    padding: 11px 18px;
-    font-size: 14px;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 13.5px;
     font-weight: 600;
     cursor: pointer;
     transition: background .15s, transform .08s;
@@ -372,31 +406,36 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     background: var(--surface-soft);
     color: var(--ink);
     border: 1px solid var(--border-strong);
-    border-radius: 11px;
-    padding: 10px 16px;
-    font-size: 13.5px;
+    border-radius: 10px;
+    padding: 9px 14px;
+    font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     transition: background .15s, border-color .15s;
   }
   button.secondary:hover { background: #efede7; }
+  button.sm {
+    padding: 5px 10px;
+    font-size: 12px;
+    border-radius: 8px;
+  }
   button:disabled { opacity: 0.55; cursor: not-allowed; }
   .toggle-box {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 14px 16px;
+    padding: 13px 15px;
     border-radius: 12px;
     background: var(--surface-soft);
     border: 1px solid var(--border);
   }
-  .toggle-box strong { display: block; font-size: 14.5px; }
-  .toggle-box span { font-size: 13px; color: var(--muted); }
+  .toggle-box strong { display: block; font-size: 14px; }
+  .toggle-box span { font-size: 12.5px; color: var(--muted); }
   .switch {
     position: relative;
-    width: 48px;
-    height: 28px;
+    width: 46px;
+    height: 26px;
     border-radius: 999px;
     background: #cfd4d9;
     border: none;
@@ -409,8 +448,8 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     position: absolute;
     top: 3px;
     left: 3px;
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
     border-radius: 50%;
     background: #fff;
     box-shadow: 0 1px 3px rgba(0,0,0,0.2);
@@ -422,7 +461,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     border: 1.5px dashed var(--border-strong);
     border-radius: 12px;
     background: var(--surface-soft);
-    padding: 20px;
+    padding: 18px;
     text-align: center;
     cursor: pointer;
     transition: border-color .15s, background .15s;
@@ -435,15 +474,16 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   .dropzone span { font-size: 12.5px; color: var(--muted); }
   .input-row {
     display: flex;
-    gap: 10px;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   input[type="text"] {
     flex: 1;
-    min-width: 0;
-    padding: 11px 14px;
-    border-radius: 11px;
+    min-width: 220px;
+    padding: 10px 13px;
+    border-radius: 10px;
     border: 1px solid var(--border-strong);
-    font-size: 14px;
+    font-size: 13.5px;
     background: var(--surface);
     color: var(--ink);
   }
@@ -451,20 +491,28 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     outline: 2px solid rgba(15,118,110,0.25);
     border-color: var(--accent);
   }
+  .chk-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--muted);
+    user-select: none;
+  }
   .tabs {
     display: inline-flex;
     background: var(--surface-soft);
     border: 1px solid var(--border);
-    border-radius: 11px;
+    border-radius: 10px;
     padding: 3px;
     width: fit-content;
   }
   .tab {
     border: none;
     background: transparent;
-    padding: 7px 14px;
+    padding: 6px 13px;
     border-radius: 8px;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     color: var(--muted);
     cursor: pointer;
@@ -480,7 +528,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     gap: 8px;
   }
   #services-list {
-    max-height: 248px;
+    max-height: 224px;
     overflow-y: auto;
     padding-right: 4px;
   }
@@ -488,18 +536,18 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 10px 13px;
-    border-radius: 11px;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 10px;
     background: var(--surface-soft);
     border: 1px solid var(--border);
   }
-  .row-item .title { font-size: 14px; font-weight: 600; }
-  .row-item .sub { font-size: 12.5px; color: var(--muted); }
+  .row-item .title { font-size: 13.5px; font-weight: 600; }
+  .row-item .sub { font-size: 12px; color: var(--muted); }
   .pill {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
-    padding: 4px 10px;
+    padding: 3px 9px;
     border-radius: 999px;
     background: #eceae3;
     color: var(--muted);
@@ -507,9 +555,9 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   }
   .pill.live { background: var(--ok-soft); color: var(--ok); }
   .feedback {
-    padding: 12px 14px;
-    border-radius: 11px;
-    font-size: 13.5px;
+    padding: 11px 13px;
+    border-radius: 10px;
+    font-size: 13px;
     background: var(--accent-soft);
     color: #0d4f49;
     border: 1px solid #c5e7e2;
@@ -524,34 +572,26 @@ const char* kGuiHtml = R"HTML(<!doctype html>
     border: 1px solid #f2d399;
     border-radius: var(--radius);
     box-shadow: var(--shadow);
-    padding: 18px 22px;
-    margin-bottom: 22px;
+    padding: 16px 20px;
+    margin-bottom: 18px;
   }
   .wine-banner-body {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 14px;
+    gap: 12px;
   }
-  .wine-banner strong {
-    display: block;
-    font-size: 15px;
-    color: var(--ink);
-  }
-  .wine-banner p {
-    margin: 3px 0 0;
-    font-size: 13.5px;
-    color: var(--muted);
-  }
-  .wine-adv-row {
+  .wine-banner strong { display: block; font-size: 14.5px; color: var(--ink); }
+  .wine-banner p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .adv-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 10px;
-    padding: 10px 14px;
-    border-radius: 11px;
+    padding: 10px 13px;
+    border-radius: 10px;
     background: var(--surface-soft);
     border: 1px solid var(--border);
     font-size: 13px;
@@ -559,17 +599,84 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   }
   .adv-only { display: none; }
   body.advanced .adv-only { display: block; }
-  body.advanced .wine-adv-row.adv-only { display: flex; }
+  body.advanced .adv-row.adv-only { display: flex; }
+  body.advanced .card.adv-only { display: flex; }
   .muted-empty {
-    font-size: 13.5px;
+    font-size: 13px;
     color: var(--muted);
-    padding: 12px 14px;
+    padding: 11px 13px;
     background: var(--surface-soft);
-    border-radius: 11px;
+    border-radius: 10px;
     border: 1px solid var(--border);
   }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(20, 24, 28, 0.45);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 50;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.2);
+    width: 100%;
+    max-width: 620px;
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .modal-head h3 { margin: 0; font-size: 16px; }
+  .modal-bar {
+    padding: 10px 20px;
+    background: var(--surface-soft);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .modal-list {
+    padding: 12px 20px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .fs-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    cursor: pointer;
+    font-size: 13.5px;
+    text-align: left;
+  }
+  .fs-item:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
   footer {
-    margin-top: 26px;
+    margin-top: 24px;
     text-align: center;
     font-size: 12.5px;
     color: var(--muted);
@@ -581,34 +688,39 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   <header class="topbar">
     <div class="brand">
       <div class="brand-icon" aria-hidden="true">
-        <svg width="26" height="26" viewBox="0 0 128 128" fill="none">
-          <rect x="42" y="18" width="44" height="26" rx="5" fill="#B9E6E2"/>
-          <rect x="52" y="26" width="8" height="10" rx="2" fill="#0F766E"/>
-          <rect x="68" y="26" width="8" height="10" rx="2" fill="#0F766E"/>
-          <rect x="32" y="42" width="64" height="62" rx="16" fill="#FFFFFF"/>
-          <circle cx="64" cy="69" r="9" fill="#0F766E"/>
-          <rect x="60.5" y="74" width="7" height="15" rx="3.5" fill="#0F766E"/>
+        <svg width="28" height="28" viewBox="0 0 128 128" fill="none">
+          <rect x="42" y="18" width="44" height="24" rx="5" fill="#B9E6E2"/>
+          <rect x="52" y="25" width="8" height="10" rx="2" fill="#0F766E"/>
+          <rect x="68" y="25" width="8" height="10" rx="2" fill="#0F766E"/>
+          <rect x="30" y="42" width="68" height="62" rx="18" fill="#FFFFFF"/>
+          <path d="M64 54 C64 54 78 70 78 79 C78 86.7 71.7 93 64 93 C56.3 93 50 86.7 50 79 C50 70 64 54 64 54 Z" fill="#BE123C"/>
+          <circle cx="59.5" cy="79" r="3" fill="#FDA4AF" opacity="0.85"/>
         </svg>
       </div>
       <div>
-        <h1>Longene-ng</h1>
-        <p>1-click Windows dongle &amp; hardware launcher for Linux</p>
+        <h1>PlugWine <span class="sub-badge">powered by Longene-ng</span></h1>
+        <p>Plug Windows USB dongles, software keys &amp; hardware straight into Linux</p>
       </div>
     </div>
     <div class="top-actions">
       <div id="overall-chip" class="status-chip"><span class="dot"></span><span id="overall-text">Checking...</span></div>
+      <button id="btn-export-trace" class="mode-btn" type="button">Export Report</button>
       <button id="btn-mode" class="mode-btn" type="button">Show Details</button>
     </div>
   </header>
 
   <section class="hero-strip" aria-label="Computer readiness">
     <div class="checks" id="checks-bar">
-      <div class="check-item"><span class="check-badge ok" id="chk-wine">?</span><span>Windows Runner (Wine)</span></div>
-      <div class="check-item"><span class="check-badge ok" id="chk-usb">?</span><span>USB Ports</span></div>
+      <div class="check-item"><span class="check-badge ok" id="chk-wine">?</span><span>Wine Runner</span></div>
+      <div class="check-item"><span class="check-badge ok" id="chk-usb">?</span><span>USB Permissions</span></div>
       <div class="check-item"><span class="check-badge ok" id="chk-dongle">?</span><span>Practice Dongle</span></div>
+      <div class="check-item adv-only"><span class="check-badge ok" id="chk-ccid">?</span><span>Smart Card (CCID)</span></div>
       <div class="check-item adv-only"><span class="check-badge ok" id="chk-vm">?</span><span>VM / VFIO Ready</span></div>
     </div>
-    <button id="btn-refresh" class="secondary" type="button">Refresh Status</button>
+    <div class="btn-row">
+      <button id="btn-fix-usb" class="secondary sm" type="button" style="display:none;">Fix USB Permissions</button>
+      <button id="btn-refresh" class="secondary sm" type="button">Refresh</button>
+    </div>
   </section>
 
   <section id="wine-banner" class="wine-banner" style="display:none;" aria-label="Install Wine">
@@ -622,8 +734,9 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         <button id="btn-install-wine-portable" class="secondary" type="button">Portable (No Password)</button>
       </div>
     </div>
-    <div id="wine-feedback" class="feedback" style="margin-top:12px;"></div>
+    <div id="wine-feedback" class="feedback" style="margin-top:10px;"></div>
   </section>
+  <div id="top-feedback" class="feedback" style="margin-bottom:16px;"></div>
 
   <main class="grid">
     <!-- Step 1: Dongle / Practice Dongle -->
@@ -632,7 +745,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         <div class="step-label">Step 1</div>
         <h2>Connect a Dongle (or Try Without One)</h2>
       </div>
-      <p class="card-desc">No physical USB dongle handy? Turn on the built-in practice dongle with one click to verify everything works.</p>
+      <p class="card-desc">Plug in a real USB dongle (auto-detected live), or turn on the built-in practice dongle with one click to verify everything works.</p>
 
       <div class="toggle-box">
         <div>
@@ -663,43 +776,98 @@ const char* kGuiHtml = R"HTML(<!doctype html>
       </div>
 
       <div id="pane-services">
-        <p class="card-desc" style="margin-bottom:12px;">Detected software-dongle &amp; network licence servers on this computer (CodeMeter, Guardant, Sentinel, WibuKey, MARX).</p>
+        <p class="card-desc" style="margin-bottom:10px;">Live software-dongle &amp; network licence servers detected on this computer (CodeMeter, Guardant, Sentinel, WibuKey, MARX).</p>
         <div id="services-list" class="list"></div>
         <div id="service-feedback" class="feedback" style="margin-top:10px;"></div>
       </div>
 
       <div id="pane-drivers" style="display:none;">
-        <p class="card-desc" style="margin-bottom:12px;">Drop any vendor driver ZIP, MSI, or setup EXE here. Longene-ng unpacks it safely without running untrusted setup code.</p>
+        <p class="card-desc" style="margin-bottom:10px;">Drop any vendor driver ZIP, MSI, CAB, 7z, or setup EXE here. PlugWine unpacks it safely without running untrusted setup code.</p>
         <div id="dropzone" class="dropzone" tabindex="0">
           <strong>Click or drop a driver installer here</strong>
-          <span>Supports .zip, .msi, .exe (WibuKey, Guardant, MARX, KEYLOK, Sentinel)</span>
-          <input id="file-input" type="file" style="display:none" accept=".zip,.msi,.exe,.msm,.cab">
+          <span>Supports .zip, .msi, .exe, .cab, .7z (WibuKey, Guardant, MARX, KEYLOK, Sentinel)</span>
+          <input id="file-input" type="file" style="display:none" accept=".zip,.msi,.exe,.msm,.cab,.7z">
         </div>
         <div id="driver-feedback" class="feedback" style="margin-top:10px;"></div>
-        <div id="drivers-list" class="list" style="margin-top:12px;"></div>
+        <div id="drivers-list" class="list" style="margin-top:10px;"></div>
       </div>
     </section>
 
-    <!-- Step 3: Open Windows App -->
+    <!-- Step 3: Open & Save Windows Apps -->
     <section class="card wide" id="card-launch">
       <div>
         <div class="step-label">Step 3</div>
-        <h2>Open Your Windows Program</h2>
+        <h2>Open &amp; Save Your Windows Programs</h2>
       </div>
-      <p class="card-desc">Pick any 64-bit or 32-bit Windows <code>.exe</code>. Longene-ng automatically connects it to your dongle or licence service — no terminal commands needed.</p>
+      <p class="card-desc">Browse for any 64-bit or 32-bit Windows <code>.exe</code>. PlugWine automatically wires WinUSB, HID, and SetupAPI device discovery — save favorites for 1-click launch or desktop menu icons.</p>
       <div class="input-row">
-        <input id="app-path" type="text" placeholder="/home/you/Downloads/MyWindowsApp.exe" aria-label="Path to Windows program">
+        <input id="app-path" type="text" placeholder="Click Browse... to pick a Windows .exe program" aria-label="Path to Windows program">
+        <button id="btn-browse" class="secondary" type="button">Browse...</button>
         <button id="btn-launch" class="primary" type="button">Open App</button>
+        <button id="btn-save-app" class="secondary" type="button">Save to My Apps</button>
       </div>
-      <div class="wine-adv-row adv-only">
-        <span>Wine runtime: <code id="wine-path-info">Checking...</code></span>
-        <button id="btn-portable-wine-adv" class="secondary" style="padding:6px 12px;font-size:12.5px;" type="button">Download Portable Wine</button>
-      </div>
+      <label class="chk-row">
+        <input id="chk-bridge-dlls" type="checkbox" checked>
+        <span>Auto-enable WinUSB, HID &amp; SetupAPI hardware bridge DLLs (recommended for dongle &amp; industrial apps)</span>
+      </label>
       <div id="launch-feedback" class="feedback"></div>
+      <div id="saved-apps-wrap" style="display:none;">
+        <div class="step-label" style="margin-top:4px;">My Saved Apps</div>
+        <div id="saved-apps-list" class="list"></div>
+      </div>
+    </section>
+
+    <!-- Advanced / Details Card -->
+    <section class="card wide adv-only" id="card-advanced">
+      <div>
+        <div class="step-label">Advanced Tools</div>
+        <h2>Runtime, Smart Card (CCID) &amp; Micro-VM Fallback</h2>
+      </div>
+      <div class="adv-row">
+        <span>Wine runtime: <code id="wine-path-info">Checking...</code></span>
+        <button id="btn-portable-wine-adv" class="secondary sm" type="button">Download Portable Wine</button>
+      </div>
+      <div class="adv-row">
+        <span id="ccid-info">Smart Card (PC/SC CCID): Checking...</span>
+        <div class="btn-row">
+          <button id="btn-fix-usb-adv" class="secondary sm" type="button">Fix USB Permissions</button>
+          <button id="btn-install-pcscd" class="secondary sm" type="button">Install Smart Card (pcscd)</button>
+        </div>
+      </div>
+      <div class="adv-row" style="flex-direction:column;align-items:stretch;">
+        <strong style="color:var(--ink);">Tier 4 Micro-VM &amp; Seamless RemoteApp Planner (for kernel-filter / anti-tamper drivers)</strong>
+        <div class="input-row">
+          <input id="vm-iso" type="text" placeholder="/path/to/Windows.iso">
+          <input id="vm-disk" type="text" placeholder="/home/you/plugwine-vm.qcow2">
+          <button id="btn-vm-plan" class="secondary sm" type="button">Preview VM Plan</button>
+        </div>
+        <div class="input-row">
+          <input id="vm-app" type="text" placeholder="C:\Program Files\MyApp\App.exe">
+          <button id="btn-vm-rdp" class="secondary sm" type="button">Generate .rdp Profile</button>
+        </div>
+      </div>
+      <div id="adv-feedback" class="feedback"></div>
     </section>
   </main>
 
-  <footer id="footer-info">Longene-ng — Runs locally on 127.0.0.1 only. Your physical or software licences never leave this machine.</footer>
+  <footer id="footer-info">PlugWine (powered by Longene-ng) — Runs privately on 127.0.0.1 only. Your physical or software licences never leave this machine.</footer>
+</div>
+
+<!-- Built-in Visual File Picker Modal -->
+<div id="fs-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Choose a Windows program">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>Choose a Windows Program (.exe)</h3>
+      <button id="btn-fs-close" class="secondary sm" type="button">Close</button>
+    </div>
+    <div class="modal-bar">
+      <button id="btn-fs-up" class="secondary sm" type="button">Up</button>
+      <button id="btn-fs-home" class="secondary sm" type="button">Home</button>
+      <button id="btn-fs-dl" class="secondary sm" type="button">Downloads</button>
+      <code id="fs-cur-dir" style="overflow:hidden;text-overflow:ellipsis;">/</code>
+    </div>
+    <div id="fs-entries" class="modal-list"></div>
+  </div>
 </div>
 
 <script>
@@ -721,6 +889,7 @@ function setBadge(el, ok) {
 }
 
 let winePollTimer = null;
+let fsState = { dir: '', parent: '', home: '' };
 
 function setWineButtonsDisabled(disabled) {
   for (const id of ['btn-install-wine', 'btn-install-wine-portable', 'btn-portable-wine-adv']) {
@@ -767,7 +936,7 @@ async function startWineInstall(mode) {
     else if (!r.ok) setWineButtonsDisabled(false);
   } catch (e) {
     setWineButtonsDisabled(false);
-    showFeedback($('wine-feedback'), 'Could not contact local Longene-ng server.', 'err');
+    showFeedback($('wine-feedback'), 'Could not contact local PlugWine server.', 'err');
   }
 }
 
@@ -775,9 +944,12 @@ async function refresh() {
   try {
     const s = await api('/api/status');
     setBadge($('chk-wine'), s.wine_ok);
-    setBadge($('chk-usb'), s.usb_ok);
+    setBadge($('chk-usb'), s.usb_ok && s.udev_ok);
     setBadge($('chk-dongle'), s.software_dongle_running);
+    setBadge($('chk-ccid'), s.pcscd_running);
     setBadge($('chk-vm'), s.kvm_ok || s.vfio_ok);
+
+    $('btn-fix-usb').style.display = s.udev_ok ? 'none' : 'inline-block';
 
     const chip = $('overall-chip');
     if (s.wine_ok) {
@@ -799,9 +971,8 @@ async function refresh() {
     } else if (!fbShown) {
       wb.style.display = 'none';
     }
-    if ($('wine-path-info')) {
-      $('wine-path-info').textContent = s.wine_path || 'Not installed yet';
-    }
+    $('wine-path-info').textContent = s.wine_path || 'Not installed yet';
+    $('ccid-info').textContent = s.pcscd_summary || 'Smart Card (PC/SC CCID) status unavailable';
     setWineButtonsDisabled(!!s.wine_installing);
     if (s.wine_installing && !winePollTimer) pollWineInstall();
 
@@ -814,10 +985,10 @@ async function refresh() {
 
     const usbEl = $('usb-list');
     if (!s.devices || s.devices.length === 0) {
-      usbEl.innerHTML = '<div class="muted-empty">No physical USB dongles detected right now. You can use the Practice Dongle above or any Licence Service on the right.</div>';
+      usbEl.innerHTML = '<div class="muted-empty">No physical USB dongles plugged in right now (auto-detecting live). Turn on the Practice Dongle above or use a Licence Service on the right.</div>';
     } else {
       usbEl.innerHTML = s.devices.map(d =>
-        `<div class="row-item"><div><div class="title">${d.name}</div><div class="sub">${d.reason}</div></div><span class="pill">${d.tier}</span></div>`
+        `<div class="row-item"><div><div class="title">${d.name}</div><div class="sub">${d.reason}</div></div><span class="pill live">${d.tier}</span></div>`
       ).join('');
     }
 
@@ -827,7 +998,7 @@ async function refresh() {
       const statusText = sv.listening ? 'Running' : (sv.port ? `Port ${sv.port}` : 'On demand');
       const liveClass = sv.listening ? ' live' : '';
       const btn = sv.port
-        ? `<button class="secondary" style="padding:6px 11px;font-size:12.5px;" onclick="toggleProxy('${sv.service}', ${sv.port})">${sv.proxy_active ? 'Stop Bridge' : 'Bridge'}</button>`
+        ? `<button class="secondary sm" onclick="toggleProxy('${sv.service}', ${sv.port})">${sv.proxy_active ? 'Stop Bridge' : 'Bridge'}</button>`
         : '';
       return `<div class="row-item"><div><div class="title">${sv.name}</div><div class="sub">${sv.note}</div></div><div style="display:flex;align-items:center;gap:8px;"><span class="pill${liveClass}">${statusText}</span>${btn}</div></div>`;
     }).join('');
@@ -841,15 +1012,96 @@ async function refresh() {
       ).join('');
     }
 
-    $('footer-info').textContent = `Longene-ng v${s.version} — Running privately on 127.0.0.1. Never uploads files or modifies your kernel.`;
+    const appsWrap = $('saved-apps-wrap');
+    const appsList = $('saved-apps-list');
+    if (s.apps && s.apps.length > 0) {
+      appsWrap.style.display = 'block';
+      appsList.innerHTML = s.apps.map(a =>
+        `<div class="row-item"><div><div class="title">${a.name}</div><div class="sub">${a.exe_path}${a.bridge_dlls ? ' · WinUSB/HID/SetupAPI' : ''}</div></div>` +
+        `<div class="btn-row"><button class="primary sm" onclick="launchSaved('${a.id}')">Open</button>` +
+        `<button class="secondary sm" onclick="makeShortcut('${a.id}')">Menu Icon</button>` +
+        `<button class="secondary sm" onclick="deleteApp('${a.id}')">Remove</button></div></div>`
+      ).join('');
+    } else {
+      appsWrap.style.display = 'none';
+    }
+
+    $('footer-info').textContent = `PlugWine v${s.version} (powered by Longene-ng) — Running privately on 127.0.0.1. Never uploads files or modifies your kernel.`;
   } catch (e) {
     $('overall-text').textContent = 'Connection lost';
   }
 }
 
+async function openBrowser(dir = '') {
+  $('fs-modal').classList.add('open');
+  const d = await api('/api/fs/browse?dir=' + encodeURIComponent(dir));
+  fsState = { dir: d.dir, parent: d.parent, home: d.home };
+  $('fs-cur-dir').textContent = d.dir;
+  const list = $('fs-entries');
+  if (!d.entries || d.entries.length === 0) {
+    list.innerHTML = '<div class="muted-empty">No subfolders or Windows .exe files here.</div>';
+    return;
+  }
+  list.innerHTML = d.entries.map(e => {
+    const icon = e.is_dir ? '📁' : (e.is_exe ? '🪟' : '📄');
+    const tag = e.is_dir ? 'Folder' : (e.is_exe ? 'Windows App' : 'File');
+    const enc = encodeURIComponent(e.path);
+    return `<button class="fs-item" type="button" onclick="pickFsEntry('${enc}', ${e.is_dir})"><span>${icon} ${e.name}</span><span class="pill${e.is_exe ? ' live' : ''}">${tag}</span></button>`;
+  }).join('');
+}
+
+function pickFsEntry(encPath, isDir) {
+  const p = decodeURIComponent(encPath);
+  if (isDir) {
+    openBrowser(p);
+  } else {
+    $('app-path').value = p;
+    $('fs-modal').classList.remove('open');
+  }
+}
+window.pickFsEntry = pickFsEntry;
+
+async function launchSaved(id) {
+  showFeedback($('launch-feedback'), 'Starting your Windows program...');
+  const r = await api('/api/run-app?app_id=' + encodeURIComponent(id), { method: 'POST' });
+  showFeedback($('launch-feedback'), r.message, r.ok ? 'ok' : 'err');
+}
+async function makeShortcut(id) {
+  const r = await api('/api/apps/shortcut?id=' + encodeURIComponent(id), { method: 'POST' });
+  showFeedback($('launch-feedback'), r.message, r.ok ? 'ok' : 'err');
+}
+async function deleteApp(id) {
+  const r = await api('/api/apps/delete?id=' + encodeURIComponent(id), { method: 'POST' });
+  showFeedback($('launch-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refresh();
+}
+window.launchSaved = launchSaved;
+window.makeShortcut = makeShortcut;
+window.deleteApp = deleteApp;
+
+async function fixUsb() {
+  showFeedback($('top-feedback'), 'Installing USB dongle & serial udev permissions (may prompt for administrator approval)...');
+  const r = await api('/api/usb/fix-permissions', { method: 'POST' });
+  showFeedback($('top-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refresh();
+}
+
 $('btn-install-wine').addEventListener('click', () => startWineInstall('auto'));
 $('btn-install-wine-portable').addEventListener('click', () => startWineInstall('portable'));
 $('btn-portable-wine-adv').addEventListener('click', () => startWineInstall('portable'));
+$('btn-fix-usb').addEventListener('click', fixUsb);
+$('btn-fix-usb-adv').addEventListener('click', fixUsb);
+
+$('btn-install-pcscd').addEventListener('click', async () => {
+  showFeedback($('adv-feedback'), 'Installing Smart Card (pcscd + CCID) support...');
+  const r = await api('/api/usb/install-pcscd', { method: 'POST' });
+  showFeedback($('adv-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refresh();
+});
+
+$('btn-export-trace').addEventListener('click', () => {
+  window.location.href = '/api/trace';
+});
 
 $('sw-dongle').addEventListener('click', async () => {
   const r = await api('/api/software-dongle/toggle', { method: 'POST' });
@@ -922,18 +1174,51 @@ $('file-input').addEventListener('change', e => {
   if (e.target.files.length) uploadInstaller(e.target.files[0]);
 });
 
+$('btn-browse').addEventListener('click', () => openBrowser(fsState.dir || ''));
+$('btn-fs-close').addEventListener('click', () => $('fs-modal').classList.remove('open'));
+$('btn-fs-up').addEventListener('click', () => openBrowser(fsState.parent || '/'));
+$('btn-fs-home').addEventListener('click', () => openBrowser(fsState.home || '/'));
+$('btn-fs-dl').addEventListener('click', () => openBrowser((fsState.home || '') + '/Downloads'));
+
 $('btn-launch').addEventListener('click', async () => {
   const path = $('app-path').value.trim();
   if (!path) {
-    showFeedback($('launch-feedback'), 'Enter the path to a Windows .exe program first.', 'err');
+    showFeedback($('launch-feedback'), 'Pick or enter a Windows .exe program first.', 'err');
     return;
   }
+  const bridge = $('chk-bridge-dlls').checked ? '1' : '0';
   showFeedback($('launch-feedback'), 'Starting your Windows program...');
-  const r = await api('/api/run-app?path=' + encodeURIComponent(path), { method: 'POST' });
+  const r = await api('/api/run-app?path=' + encodeURIComponent(path) + '&bridge=' + bridge, { method: 'POST' });
   showFeedback($('launch-feedback'), r.message, r.ok ? 'ok' : 'err');
 });
 
+$('btn-save-app').addEventListener('click', async () => {
+  const path = $('app-path').value.trim();
+  if (!path) {
+    showFeedback($('launch-feedback'), 'Pick a Windows .exe first before saving it to My Apps.', 'err');
+    return;
+  }
+  const bridge = $('chk-bridge-dlls').checked ? '1' : '0';
+  const r = await api('/api/apps/save?path=' + encodeURIComponent(path) + '&bridge=' + bridge, { method: 'POST' });
+  showFeedback($('launch-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refresh();
+});
+
+$('btn-vm-plan').addEventListener('click', async () => {
+  const iso = $('vm-iso').value.trim();
+  const disk = $('vm-disk').value.trim();
+  const r = await api('/api/vm/plan?iso=' + encodeURIComponent(iso) + '&disk=' + encodeURIComponent(disk), { method: 'POST' });
+  showFeedback($('adv-feedback'), r.message, r.ok ? 'ok' : 'err');
+});
+
+$('btn-vm-rdp').addEventListener('click', async () => {
+  const app = $('vm-app').value.trim();
+  const r = await api('/api/vm/rdp?app=' + encodeURIComponent(app), { method: 'POST' });
+  showFeedback($('adv-feedback'), r.message, r.ok ? 'ok' : 'err');
+});
+
 refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 4000);
 </script>
 </body>
 </html>
@@ -1072,7 +1357,7 @@ std::string GuiServer::start(uint16_t port) {
     addr.sin_port = htons(port);
     if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
         ::listen(listen_fd_, 16) != 0) {
-        std::string err = "Could not start 1-click GUI on 127.0.0.1:" +
+        std::string err = "Could not start PlugWine GUI on 127.0.0.1:" +
                           std::to_string(port) + ": " + std::strerror(errno);
         ::close(listen_fd_);
         listen_fd_ = -1;
@@ -1110,7 +1395,6 @@ void GuiServer::serve_loop() {
 }
 
 void GuiServer::handle_client(int fd) {
-    // Read HTTP request header (up to 16 KB) + optional body (up to 64 MB).
     std::string raw;
     raw.reserve(4096);
     char buf[4096];
@@ -1151,7 +1435,6 @@ void GuiServer::handle_client(int fd) {
         body.append(buf, static_cast<size_t>(n));
     }
 
-    // Parse request line: METHOD /path?query HTTP/1.1
     std::string method, target;
     {
         std::istringstream rl(head.substr(0, head.find("\r\n")));
@@ -1171,17 +1454,70 @@ void GuiServer::handle_client(int fd) {
         static const std::string kFavicon =
             "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'>"
             "<rect x='8' y='8' width='112' height='112' rx='28' fill='#0F766E'/>"
-            "<rect x='42' y='24' width='44' height='24' rx='4' fill='#B9E6E2'/>"
-            "<rect x='34' y='46' width='60' height='54' rx='14' fill='#FFF'/>"
-            "<circle cx='64' cy='70' r='9' fill='#0F766E'/>"
-            "<rect x='60.5' y='74' width='7' height='14' rx='3.5' fill='#0F766E'/>"
+            "<rect x='42' y='20' width='44' height='24' rx='5' fill='#B9E6E2'/>"
+            "<rect x='30' y='42' width='68' height='62' rx='18' fill='#FFF'/>"
+            "<path d='M64 54 C64 54 78 70 78 79 C78 86.7 71.7 93 64 93 C56.3 93 50 86.7 50 79 C50 70 64 54 64 54 Z' fill='#BE123C'/>"
             "</svg>";
         send_http(fd, 200, "OK", "image/svg+xml", kFavicon);
         return;
     }
 
+    if (method == "GET" && path == "/api/trace") {
+        std::string rep = build_diagnostic_report();
+        send_http(fd, 200, "OK", "text/plain; charset=utf-8", rep,
+                  "Content-Disposition: attachment; filename=\"plugwine-support-report.txt\"\r\n");
+        return;
+    }
+
+    if (method == "GET" && path == "/api/fs/browse") {
+        const char* home_env = std::getenv("HOME");
+        fs::path home = home_env && *home_env ? fs::path(home_env) : fs::path("/");
+        std::string req_dir = query_param(query, "dir");
+        std::error_code ec;
+        fs::path cur = req_dir.empty() ? home : fs::path(req_dir);
+        if (!fs::exists(cur, ec) || !fs::is_directory(cur, ec)) cur = home;
+        fs::path canon = fs::weakly_canonical(cur, ec);
+        if (!ec) cur = canon;
+        fs::path parent = cur.has_parent_path() ? cur.parent_path() : cur;
+
+        struct FsItem { std::string name; std::string path; bool is_dir; bool is_exe; };
+        std::vector<FsItem> items;
+        for (const auto& entry : fs::directory_iterator(cur, fs::directory_options::skip_permission_denied, ec)) {
+            std::string name = entry.path().filename().string();
+            if (name.empty() || name[0] == '.') continue;
+            bool is_dir = entry.is_directory(ec);
+            bool is_exe = !is_dir && ends_with_ci(name, ".exe");
+            bool show = is_dir || is_exe || ends_with_ci(name, ".msi") || ends_with_ci(name, ".zip");
+            if (!show) continue;
+            items.push_back({name, entry.path().string(), is_dir, is_exe});
+            if (items.size() >= 200) break;
+        }
+        std::sort(items.begin(), items.end(), [](const FsItem& a, const FsItem& b) {
+            if (a.is_dir != b.is_dir) return a.is_dir > b.is_dir;
+            if (a.is_exe != b.is_exe) return a.is_exe > b.is_exe;
+            return a.name < b.name;
+        });
+
+        std::ostringstream j;
+        j << "{\"dir\":\"" << json_escape(cur.string()) << "\","
+          << "\"parent\":\"" << json_escape(parent.string()) << "\","
+          << "\"home\":\"" << json_escape(home.string()) << "\","
+          << "\"entries\":[";
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (i) j << ",";
+            j << "{\"name\":\"" << json_escape(items[i].name) << "\","
+              << "\"path\":\"" << json_escape(items[i].path) << "\","
+              << "\"is_dir\":" << (items[i].is_dir ? "true" : "false") << ","
+              << "\"is_exe\":" << (items[i].is_exe ? "true" : "false") << "}";
+        }
+        j << "]}";
+        send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
     if (method == "GET" && path == "/api/status") {
         auto wine_plan = detect_wine_install_plan();
+        auto usb_st = inspect_usb_and_ccid_status();
         bool wine_ok = wine_plan.wine_installed;
         bool usb_ok = path_exists("/sys/bus/usb/devices");
         bool kvm_ok = path_exists("/dev/kvm");
@@ -1190,6 +1526,8 @@ void GuiServer::handle_client(int fd) {
         DriverStore store(default_store_path());
         auto drivers = store.list();
         auto profiles = known_service_profiles();
+        AppLibrary app_lib;
+        auto saved_apps = app_lib.list();
 
         bool dongle_on = false;
         bool wine_installing = false;
@@ -1208,12 +1546,19 @@ void GuiServer::handle_client(int fd) {
 
         std::ostringstream j;
         j << "{\"version\":\"" << json_escape(kVersion) << "\","
+          << "\"brand\":\"PlugWine\","
           << "\"wine_ok\":" << (wine_ok ? "true" : "false") << ","
           << "\"wine_path\":\"" << json_escape(wine_plan.wine_path) << "\","
           << "\"wine_distro_manager\":\"" << json_escape(wine_plan.distro_manager) << "\","
           << "\"wine_summary\":\"" << json_escape(wine_plan.summary) << "\","
           << "\"wine_installing\":" << (wine_installing ? "true" : "false") << ","
           << "\"usb_ok\":" << (usb_ok ? "true" : "false") << ","
+          << "\"udev_ok\":" << (usb_st.udev_rule_installed ? "true" : "false") << ","
+          << "\"usb_perm_summary\":\"" << json_escape(usb_st.usb_summary) << "\","
+          << "\"pcscd_running\":" << (usb_st.pcscd_running ? "true" : "false") << ","
+          << "\"pcscd_installed\":" << (usb_st.pcscd_installed ? "true" : "false") << ","
+          << "\"ccid_readers\":" << usb_st.ccid_readers << ","
+          << "\"pcscd_summary\":\"" << json_escape(usb_st.pcscd_summary) << "\","
           << "\"kvm_ok\":" << (kvm_ok ? "true" : "false") << ","
           << "\"vfio_ok\":" << (vfio_ok ? "true" : "false") << ","
           << "\"software_dongle_running\":" << (dongle_on ? "true" : "false") << ","
@@ -1252,8 +1597,128 @@ void GuiServer::handle_client(int fd) {
               << "\"listening\":" << (listening ? "true" : "false") << ","
               << "\"proxy_active\":" << (proxy_active ? "true" : "false") << "}";
         }
+        j << "],\"apps\":[";
+        for (size_t i = 0; i < saved_apps.size(); ++i) {
+            const auto& a = saved_apps[i];
+            if (i) j << ",";
+            j << "{\"id\":\"" << json_escape(a.id) << "\","
+              << "\"name\":\"" << json_escape(a.name) << "\","
+              << "\"exe_path\":\"" << json_escape(a.exe_path) << "\","
+              << "\"wine_prefix\":\"" << json_escape(a.wine_prefix) << "\","
+              << "\"bridge_dlls\":" << (a.bridge_dlls ? "true" : "false") << "}";
+        }
         j << "]}";
         send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
+    if (method == "POST" && path == "/api/usb/fix-permissions") {
+        bool dry = query_param(query, "dry_run") == "1";
+        auto r = apply_usb_permissions_fix(dry);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+                      ",\"message\":\"" + json_escape(r.message) + "\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/usb/install-pcscd") {
+        bool dry = query_param(query, "dry_run") == "1";
+        auto r = install_pcscd_inline(dry);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (r.ok ? "true" : "false") +
+                      ",\"message\":\"" + json_escape(r.message) + "\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/apps/save") {
+        std::string exe = query_param(query, "path");
+        if (exe.empty()) {
+            send_http(fd, 200, "OK", "application/json",
+                      "{\"ok\":false,\"message\":\"Pick a Windows .exe file first.\"}");
+            return;
+        }
+        SavedApp app;
+        app.exe_path = exe;
+        app.name = query_param(query, "name");
+        app.wine_prefix = query_param(query, "prefix");
+        app.bridge_dlls = query_param(query, "bridge") != "0";
+        AppLibrary lib;
+        auto saved = lib.save(std::move(app));
+        send_http(fd, 200, "OK", "application/json",
+                  "{\"ok\":true,\"id\":\"" + json_escape(saved.id) +
+                      "\",\"message\":\"Saved '" + json_escape(saved.name) +
+                      "' to My Apps! Launch it anytime in one click.\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/apps/delete") {
+        std::string id = query_param(query, "id");
+        AppLibrary lib;
+        bool ok = lib.remove(id);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (ok ? "true" : "false") +
+                      ",\"message\":\"" +
+                      (ok ? "Removed app from My Apps." : "App not found.") + "\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/apps/shortcut") {
+        std::string id = query_param(query, "id");
+        AppLibrary lib;
+        auto found = lib.find(id);
+        if (!found) {
+            send_http(fd, 200, "OK", "application/json",
+                      "{\"ok\":false,\"message\":\"Saved app not found.\"}");
+            return;
+        }
+        std::error_code ec;
+        fs::path self = fs::read_symlink("/proc/self/exe", ec);
+        std::string bin = ec || self.empty() ? "plugwine" : self.string();
+        std::string err;
+        auto desk = create_app_desktop_shortcut(*found, bin, err);
+        if (desk.empty()) {
+            send_http(fd, 200, "OK", "application/json",
+                      "{\"ok\":false,\"message\":\"" + json_escape(err) + "\"}");
+            return;
+        }
+        send_http(fd, 200, "OK", "application/json",
+                  "{\"ok\":true,\"message\":\"Added '" + json_escape(found->name) +
+                      " (PlugWine)' to your Linux Applications Menu! (" +
+                      json_escape(desk.string()) + ")\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/vm/plan") {
+        std::string iso = query_param(query, "iso");
+        std::string disk = query_param(query, "disk");
+        auto plan = plan_vm_provision(iso, disk, 32);
+        if (!plan.problem.empty()) {
+            send_http(fd, 200, "OK", "application/json",
+                      "{\"ok\":false,\"message\":\"" + json_escape(plan.problem) + "\"}");
+            return;
+        }
+        std::ostringstream m;
+        m << "Tier 4 Micro-VM Plan (dry run):\n";
+        for (size_t i = 0; i < plan.steps.size(); ++i)
+            m << "  " << (i + 1) << ". " << plan.steps[i] << "\n";
+        m << "Run in terminal: plugwine vm create --iso " << iso << " --disk " << disk;
+        send_http(fd, 200, "OK", "application/json",
+                  "{\"ok\":true,\"message\":\"" + json_escape(m.str()) + "\"}");
+        return;
+    }
+
+    if (method == "POST" && path == "/api/vm/rdp") {
+        std::string app = query_param(query, "app");
+        auto rp = plan_remoteapp(app, "127.0.0.1", 3389, "PlugWine");
+        if (!rp.problem.empty()) {
+            send_http(fd, 200, "OK", "application/json",
+                      "{\"ok\":false,\"message\":\"" + json_escape(rp.problem) + "\"}");
+            return;
+        }
+        std::ostringstream m;
+        m << "Seamless RemoteApp .rdp profile ready:\n" << rp.rdp_file;
+        send_http(fd, 200, "OK", "application/json",
+                  "{\"ok\":true,\"message\":\"" + json_escape(m.str()) + "\"}");
         return;
     }
 
@@ -1374,6 +1839,8 @@ void GuiServer::handle_client(int fd) {
     if (method == "POST" && path == "/api/software-dongle/test") {
         SoftwareDongle test_dongle("SOFT-0001");
         test_dongle.plug_in();
+        ipc::Message enum_m{ipc::MessageType::EnumInterfaces, 0, 0, {}};
+        auto r0 = test_dongle.handle(enum_m);
         ipc::Message open_m{ipc::MessageType::OpenDevice, 1, 0, {}};
         std::string dev = R"(\\.\SyntheticDongle)";
         open_m.payload.assign(dev.begin(), dev.end());
@@ -1388,7 +1855,8 @@ void GuiServer::handle_client(int fd) {
         auto r5 = test_dongle.handle({ipc::MessageType::Ioctl, 5,
                                       0x0022A004u /* WINUSB_READ_PIPE */,
                                       {0x81, 16, 0, 0, 0}});
-        bool ok = r1.status == NtStatus::Success &&
+        bool ok = r0.status == NtStatus::Success && !r0.payload.empty() &&
+                  r1.status == NtStatus::Success &&
                   r2.status == NtStatus::Success &&
                   r3.status == NtStatus::Success &&
                   r4.status == NtStatus::Success &&
@@ -1396,8 +1864,8 @@ void GuiServer::handle_client(int fd) {
                   std::string(r5.payload.begin(), r5.payload.end()) == "OK";
         std::string serial(r2.payload.begin(), r2.payload.end());
         std::string msg = ok
-            ? "All checks passed!\n• Opened \\\\.\\SyntheticDongle\n• Dongle serial: " +
-                  serial + "\n• HID attributes & WinUSB pipe round-trip verified"
+            ? "All checks passed!\n• SetupAPI device discovery verified\n• Opened \\\\.\\SyntheticDongle (serial " +
+                  serial + ")\n• HID attributes & WinUSB pipe round-trip verified"
             : "Quick test failed -- check your installation.";
         send_http(fd, 200, "OK", "application/json",
                   std::string("{\"ok\":") + (ok ? "true" : "false") +
@@ -1444,10 +1912,10 @@ void GuiServer::handle_client(int fd) {
             return;
         }
         ServiceProfile prof{svc, svc, static_cast<uint16_t>(port),
-                            "Local GUI service bridge"};
+                            "Local PlugWine service bridge"};
         auto shim = ServiceShim::tcp_proxy(prof, "127.0.0.1",
                                            static_cast<uint16_t>(port));
-        std::string err = shim->start(0);  // ephemeral local bridge port
+        std::string err = shim->start(0);
         if (!err.empty()) {
             send_http(fd, 200, "OK", "application/json",
                       "{\"ok\":false,\"message\":\"" + json_escape(err) + "\"}");
@@ -1471,7 +1939,7 @@ void GuiServer::handle_client(int fd) {
             return;
         }
         fs::path out_dir = fs::temp_directory_path() /
-                           ("longene-gui-extract-" + fs::path(fname).stem().string());
+                           ("plugwine-gui-extract-" + fs::path(fname).stem().string());
         ExtractOptions opts;
         opts.force = true;
         auto ex = extract_installer(bytes, fname, out_dir.string(), opts);
@@ -1499,9 +1967,20 @@ void GuiServer::handle_client(int fd) {
 
     if (method == "POST" && path == "/api/run-app") {
         std::string app_path = query_param(query, "path");
+        std::string wine_prefix = query_param(query, "prefix");
+        bool bridge = query_param(query, "bridge") != "0";
+        std::string app_id = query_param(query, "app_id");
+        if (!app_id.empty()) {
+            AppLibrary lib;
+            if (auto found = lib.find(app_id)) {
+                app_path = found->exe_path;
+                wine_prefix = found->wine_prefix;
+                bridge = found->bridge_dlls;
+            }
+        }
         if (app_path.empty() || !fs::exists(app_path)) {
             send_http(fd, 200, "OK", "application/json",
-                      "{\"ok\":false,\"message\":\"Could not find that .exe file. Check the path and try again.\"}");
+                      "{\"ok\":false,\"message\":\"Could not find that .exe file. Click Browse... to choose it.\"}");
             return;
         }
         if (find_wine_binary().empty()) {
@@ -1520,15 +1999,23 @@ void GuiServer::handle_client(int fd) {
         if (pid == 0) {
             ::setsid();
             std::string self_s = self.string();
-            char* argv[] = {self_s.data(), const_cast<char*>("run"),
-                            app_path.data(), nullptr};
-            ::execv(self_s.c_str(), argv);
+            std::vector<std::string> args = {self_s, "run"};
+            if (bridge) args.push_back("--bridge-dlls");
+            if (!wine_prefix.empty()) {
+                args.push_back("--prefix");
+                args.push_back(wine_prefix);
+            }
+            args.push_back(app_path);
+            std::vector<char*> cargv;
+            for (auto& a : args) cargv.push_back(a.data());
+            cargv.push_back(nullptr);
+            ::execv(self_s.c_str(), cargv.data());
             ::_exit(127);
         }
         send_http(fd, 200, "OK", "application/json",
                   "{\"ok\":true,\"message\":\"Launched " +
                       json_escape(fs::path(app_path).filename().string()) +
-                      " under Wine with Longene device support!\"}");
+                      " under Wine with PlugWine device support!\"}");
         return;
     }
 
@@ -1544,7 +2031,7 @@ int run_gui_server(const GuiOptions& opts) {
         return 1;
     }
     std::string url = server.url();
-    std::cout << "Longene-ng 1-Click GUI is running at: " << url << "\n"
+    std::cout << "PlugWine 1-Click GUI is running at: " << url << "\n"
               << "Runs privately on this computer only (127.0.0.1). Press Ctrl-C to stop.\n"
               << std::flush;
     if (opts.open_browser && cmd_on_path("xdg-open")) {

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to publish (e.g. v3.6.0)'
+        description: 'Tag to publish (e.g. v4.0.0)'
         required: false
         type: string
 
@@ -41,9 +41,9 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/longene-ng-${TAG}-* dist/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" dist/plugwine-${TAG}-* dist/PlugWine-${TAG}-* dist/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" dist/longene-ng-${TAG}-* dist/SHA256SUMS.txt \
-              --title "Longene-ng ${TAG}" \
+            gh release create "$TAG" dist/plugwine-${TAG}-* dist/PlugWine-${TAG}-* dist/SHA256SUMS.txt \
+              --title "PlugWine ${TAG} (powered by Longene-ng)" \
               --generate-notes
           fi

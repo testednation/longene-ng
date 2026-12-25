@@ -1,0 +1,14 @@
+#!/bin/sh
+# PlugWine launcher wrapper (powered by Longene-ng).
+# Running `plugwine` with no arguments opens the 1-click GUI;
+# any arguments are forwarded directly to `longenectl`.
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CTL="$DIR/longenectl"
+if [ ! -x "$CTL" ]; then
+  CTL="$(command -v longenectl 2>/dev/null || echo longenectl)"
+fi
+if [ "$#" -eq 0 ]; then
+  exec "$CTL" gui
+else
+  exec "$CTL" "$@"
+fi

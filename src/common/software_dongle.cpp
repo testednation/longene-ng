@@ -71,6 +71,18 @@ ipc::Response SoftwareDongle::handle(const ipc::Message& message) {
         case ipc::MessageType::Ping:
             response.status = NtStatus::Success;
             return response;
+        case ipc::MessageType::EnumInterfaces: {
+            if (plugged_in_) {
+                std::string lines =
+                    std::string(R"(\\.\SyntheticDongle|1209:4c4e|{a5dcbf10-6530-11d2-901f-00c04fb951ed}|PlugWine Synthetic Dongle ()") +
+                    serial_ + ")\n" +
+                    R"(\\.\SyntheticDongle|1209:4c4e|{4d1e55b2-f16f-11cf-88cb-001111000030}|PlugWine Synthetic HID Dongle ()" +
+                    serial_ + ")\n";
+                response.payload.assign(lines.begin(), lines.end());
+            }
+            response.status = NtStatus::Success;
+            return response;
+        }
         case ipc::MessageType::OpenDevice: {
             std::string name(message.payload.begin(), message.payload.end());
             if (!is_our_name(name))

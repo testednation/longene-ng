@@ -293,6 +293,40 @@ static BOOL WINAPI hook_CloseHandle(HANDLE hObject) {
     return TRUE;
 }
 
+typedef HMODULE(WINAPI* PFN_LoadLibraryA)(LPCSTR);
+typedef HMODULE(WINAPI* PFN_LoadLibraryW)(LPCWSTR);
+
+static PFN_LoadLibraryA g_real_LoadLibraryA = NULL;
+static PFN_LoadLibraryW g_real_LoadLibraryW = NULL;
+static HMODULE g_setupapi_shim = NULL;
+
+static HMODULE get_setupapi_shim(void) {
+    if (g_setupapi_shim) return g_setupapi_shim;
+    char path[512] = {0};
+    DWORD n = GetEnvironmentVariableA("PLUGWINE_SETUPAPI_DLL", path, sizeof(path));
+    if (n > 0 && n < sizeof(path) && g_real_LoadLibraryA)
+        g_setupapi_shim = g_real_LoadLibraryA(path);
+    return g_setupapi_shim;
+}
+
+static HMODULE WINAPI hook_LoadLibraryA(LPCSTR lpLibFileName) {
+    if (lpLibFileName && (_stricmp(lpLibFileName, "setupapi.dll") == 0 ||
+                          _stricmp(lpLibFileName, "setupapi") == 0)) {
+        HMODULE s = get_setupapi_shim();
+        if (s) return s;
+    }
+    return g_real_LoadLibraryA(lpLibFileName);
+}
+
+static HMODULE WINAPI hook_LoadLibraryW(LPCWSTR lpLibFileName) {
+    if (lpLibFileName && (_wcsicmp(lpLibFileName, L"setupapi.dll") == 0 ||
+                          _wcsicmp(lpLibFileName, L"setupapi") == 0)) {
+        HMODULE s = get_setupapi_shim();
+        if (s) return s;
+    }
+    return g_real_LoadLibraryW(lpLibFileName);
+}
+
 static int patch_module_iat(HMODULE mod) {
     if (!mod) return 0;
     uint8_t* base = (uint8_t*)mod;
@@ -309,12 +343,16 @@ static int patch_module_iat(HMODULE mod) {
         (IMAGE_IMPORT_DESCRIPTOR*)(base + imp_dir.VirtualAddress);
     for (; desc->Name; ++desc) {
         const char* dll = (const char*)(base + desc->Name);
-        if (_stricmp(dll, "kernel32.dll") != 0 &&
-            _stricmp(dll, "kernelbase.dll") != 0 &&
-            _strnicmp(dll, "api-ms-win-core-file-", 21) != 0 &&
-            _strnicmp(dll, "api-ms-win-core-io-", 19) != 0 &&
-            _strnicmp(dll, "api-ms-win-core-handle-", 23) != 0)
-            continue;
+        int is_setupapi = (_stricmp(dll, "setupapi.dll") == 0);
+        int is_kernel =
+            (_stricmp(dll, "kernel32.dll") == 0 ||
+             _stricmp(dll, "kernelbase.dll") == 0 ||
+             _strnicmp(dll, "api-ms-win-core-file-", 21) == 0 ||
+             _strnicmp(dll, "api-ms-win-core-io-", 19) == 0 ||
+             _strnicmp(dll, "api-ms-win-core-handle-", 23) == 0 ||
+             _strnicmp(dll, "api-ms-win-core-libraryloader-", 30) == 0);
+        if (!is_kernel && !is_setupapi) continue;
+        HMODULE setup_mod = is_setupapi ? get_setupapi_shim() : NULL;
         IMAGE_THUNK_DATA* orig =
             (IMAGE_THUNK_DATA*)(base + (desc->OriginalFirstThunk
                                             ? desc->OriginalFirstThunk
@@ -326,10 +364,16 @@ static int patch_module_iat(HMODULE mod) {
                 (IMAGE_IMPORT_BY_NAME*)(base + orig->u1.AddressOfData);
             const char* fn = (const char*)ibn->Name;
             void* replacement = NULL;
-            if (strcmp(fn, "CreateFileW") == 0) replacement = (void*)hook_CreateFileW;
-            else if (strcmp(fn, "CreateFileA") == 0) replacement = (void*)hook_CreateFileA;
-            else if (strcmp(fn, "DeviceIoControl") == 0) replacement = (void*)hook_DeviceIoControl;
-            else if (strcmp(fn, "CloseHandle") == 0) replacement = (void*)hook_CloseHandle;
+            if (is_kernel) {
+                if (strcmp(fn, "CreateFileW") == 0) replacement = (void*)hook_CreateFileW;
+                else if (strcmp(fn, "CreateFileA") == 0) replacement = (void*)hook_CreateFileA;
+                else if (strcmp(fn, "DeviceIoControl") == 0) replacement = (void*)hook_DeviceIoControl;
+                else if (strcmp(fn, "CloseHandle") == 0) replacement = (void*)hook_CloseHandle;
+                else if (strcmp(fn, "LoadLibraryA") == 0) replacement = (void*)hook_LoadLibraryA;
+                else if (strcmp(fn, "LoadLibraryW") == 0) replacement = (void*)hook_LoadLibraryW;
+            } else if (is_setupapi && setup_mod) {
+                replacement = (void*)GetProcAddress(setup_mod, fn);
+            }
             if (!replacement) continue;
             DWORD old_prot = 0;
             if (VirtualProtect(&iat->u1.Function, sizeof(void*),
@@ -379,6 +423,10 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
                 (PFN_DeviceIoControl)(void*)GetProcAddress(k32, "DeviceIoControl");
             g_real_CloseHandle =
                 (PFN_CloseHandle)(void*)GetProcAddress(k32, "CloseHandle");
+            g_real_LoadLibraryA =
+                (PFN_LoadLibraryA)(void*)GetProcAddress(k32, "LoadLibraryA");
+            g_real_LoadLibraryW =
+                (PFN_LoadLibraryW)(void*)GetProcAddress(k32, "LoadLibraryW");
         }
         patch_module_iat(GetModuleHandleW(NULL));
     } else if (reason == DLL_PROCESS_DETACH) {

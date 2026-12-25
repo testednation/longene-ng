@@ -171,6 +171,23 @@ ipc::Response daemon_handle(const ipc::Message& message,
         response.status = NtStatus::Success;
         return response;
     }
+    if (message.type == ipc::MessageType::EnumInterfaces) {
+        std::string lines;
+        for (const auto& ev : watcher.snapshot()) {
+            char vidpid[16];
+            std::snprintf(vidpid, sizeof(vidpid), "%04x:%04x",
+                          ev.device.vendor_id, ev.device.product_id);
+            std::string name = ev.device.product.empty()
+                                   ? "USB Device"
+                                   : ev.device.product;
+            lines += std::string(R"(\\.\PlugWineUSB_)") + vidpid + "|" +
+                     vidpid + "|{a5dcbf10-6530-11d2-901f-00c04fb951ed}|" +
+                     name + "\n";
+        }
+        response.payload.assign(lines.begin(), lines.end());
+        response.status = NtStatus::Success;
+        return response;
+    }
     response.status = NtStatus::DeviceNotConnected;
     auto devices = watcher.snapshot();
     if (devices.empty()) {

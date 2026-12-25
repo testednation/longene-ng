@@ -12,9 +12,12 @@
 #include "longene/software_dongle.hpp"
 #include "longene/synthetic.hpp"
 #include "../../wine-client/device_client.h"
+#include "longene/app_library.hpp"
 #include "longene/gui.hpp"
 #include "longene/usb.hpp"
+#include "longene/usb_setup.hpp"
 #include "longene/pe.hpp"
+#include "longene/trace.hpp"
 #include "longene/version.hpp"
 #include "longene/wine_installer.hpp"
 
@@ -39,27 +42,30 @@ using namespace longene;
 
 static void usage() {
     std::cout
-        << "Longene-ng " << kVersion << " -- run Windows dongle/industrial software on Linux\n"
-        << "\nNew here? Just run:  longenectl gui   (or: longenectl start)\n"
+        << "PlugWine " << kVersion << " (powered by Longene-ng) -- 1-click Windows hardware & dongle bridge for Linux\n"
+        << "\nNew here? Just run:  plugwine   (or: longenectl gui)\n"
         << "\nEveryday commands:\n"
-        << "  longenectl gui      open the 1-click beginner graphical interface\n"
-        << "  longenectl start    friendly setup check + what to do next\n"
+        << "  plugwine / longenectl gui          open the 1-click beginner graphical interface\n"
+        << "  longenectl start                   friendly setup check + what to do next\n"
         << "  longenectl install-wine [--portable] [--dry-run]  download/install Wine inline\n"
-        << "  longenectl demo     see a pretend dongle work, step by step (no hardware needed)\n"
-        << "  longenectl software-dongle  plug in the pretend dongle for real programs to talk to\n"
-        << "  longenectl probe    list plugged-in USB devices in plain language\n"
-        << "  longenectl pci-probe  list PCI devices + IOMMU/VFIO status (Tier 3)\n"
-        << "  longenectl doctor   check this computer is ready, with fixes for anything missing\n"
+        << "  longenectl fix-usb [--dry-run]     1-click USB dongle & serial udev permissions fix\n"
+        << "  longenectl install-pcscd [--dry-run]  install Smart Card (CCID/winscard) support\n"
+        << "  longenectl apps [list|add|remove|shortcut]  manage saved 1-click Windows apps\n"
+        << "  longenectl demo                    see a pretend dongle work, step by step (no hardware needed)\n"
+        << "  longenectl software-dongle         plug in the pretend dongle for real programs to talk to\n"
+        << "  longenectl probe                   list plugged-in USB devices in plain language\n"
+        << "  longenectl pci-probe               list PCI devices + IOMMU/VFIO status (Tier 3)\n"
+        << "  longenectl doctor                  check this computer is ready, with fixes for anything missing\n"
+        << "  longenectl trace [--out <file>]    generate a sanitized diagnostic support report\n"
         << "\nAdvanced commands:\n"
-        << "  longenectl install <dir>   install a vendor driver folder (INF/.sys/.cat)\n"
-        << "  longenectl drivers         list installed drivers\n"
-        << "  longenectl plan            what will happen for each plugged-in device\n"
+        << "  longenectl install <dir>           install a vendor driver folder (INF/.sys/.cat)\n"
+        << "  longenectl drivers                 list installed drivers\n"
+        << "  longenectl plan                    what will happen for each plugged-in device\n"
         << "  longenectl check-installer <file>  will this dongle maker's installer work here?\n"
         << "  longenectl extract-installer <file> [--out <dir>] [--force]  unpack its driver payload (never runs it)\n"
-        << "  longenectl service-shim    list/test/proxy/supervise Windows licence services\n"
-        << "  longenectl vm plan|create|rdp  Tier 4 micro-VM provisioning & RemoteApp .rdp generator\n"
-        << "  longenectl run <exe>       run a Windows program under Wine with device support (64-bit & 32-bit)\n"
-        << "  longenectl trace           record a problem report (coming in M2)\n"
+        << "  longenectl service-shim            list/test/proxy/supervise Windows licence services\n"
+        << "  longenectl vm plan|create|rdp      Tier 4 micro-VM provisioning & RemoteApp .rdp generator\n"
+        << "  longenectl run [--bridge-dlls] [--prefix <dir>] <exe>  run a Windows program under Wine (64 & 32-bit)\n"
         << "  longenectl --version\n";
 }
 
@@ -176,11 +182,16 @@ static int cmd_doctor() {
         std::printf("  [%s] %-28s %s\n", ok ? "ok" : "--", name, ok ? "" : hint);
     };
     std::string wine_bin = find_wine_binary();
-    std::cout << "longenectl doctor (" << kVersion << ")\n";
+    auto usb_st = inspect_usb_and_ccid_status();
+    std::cout << "PlugWine / longenectl doctor (" << kVersion << ")\n";
     line("USB sysfs", exists("/sys/bus/usb/devices"), "no USB bus visible");
     line("usbfs nodes", exists("/dev/bus/usb"), "Tier 2 USB backends need /dev/bus/usb");
+    line("USB udev rules", usb_st.udev_rule_installed,
+         "run 'longenectl fix-usb' (or click 'Fix USB Permissions' in GUI)");
     line("Wine", !wine_bin.empty(),
          "run 'longenectl install-wine' (or '--portable' with no password)");
+    line("Smart Card (PC/SC CCID)", usb_st.pcscd_running,
+         "optional for CCID dongles; run 'longenectl install-pcscd'");
     line("KVM", exists("/dev/kvm"), "Tier 4 micro-VM needs /dev/kvm");
     line("VFIO", exists("/dev/vfio/vfio"), "Tier 3 PCI/DMA needs VFIO + IOMMU");
     line("IOMMU groups", exists("/sys/kernel/iommu_groups"),
@@ -191,8 +202,8 @@ static int cmd_doctor() {
          "optional kernel shim not loaded (Tiers 0-2/4 still work)");
     std::cout << "\n" << check_tier3_readiness().summary << "\n"
               << check_tier4_readiness("/dev", on_path("qemu-system-x86_64")).summary << "\n"
-              << "\nReady for: probe/plan/install/drivers, hosted drivers in the\n"
-                 "sandbox, WinUSB/HID/serial shims. See docs/WINE_GAPS.md.\n";
+              << "\nReady for: 1-click GUI ('plugwine'), probe/plan/install/drivers, hosted drivers in the\n"
+                 "sandbox, WinUSB/HID/SetupAPI/serial shims. See docs/WINE_GAPS.md.\n";
     return 0;
 }
 
@@ -241,6 +252,96 @@ static int cmd_install_wine(int argc, char** argv) {
     }
     std::cout << res.message << "\n";
     return res.ok ? 0 : 1;
+}
+
+static int cmd_fix_usb(int argc, char** argv) {
+    bool dry_run = argc >= 3 && std::string(argv[2]) == "--dry-run";
+    auto res = apply_usb_permissions_fix(dry_run);
+    std::cout << res.message << "\n";
+    return res.ok ? 0 : 1;
+}
+
+static int cmd_install_pcscd(int argc, char** argv) {
+    bool dry_run = argc >= 3 && std::string(argv[2]) == "--dry-run";
+    auto res = install_pcscd_inline(dry_run);
+    std::cout << res.message << "\n";
+    return res.ok ? 0 : 1;
+}
+
+static int cmd_trace(int argc, char** argv) {
+    std::string out_file;
+    for (int i = 2; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--out" && i + 1 < argc) out_file = argv[++i];
+    }
+    std::string report = build_diagnostic_report();
+    if (!out_file.empty()) {
+        std::ofstream f(out_file, std::ios::trunc);
+        if (!f) {
+            std::cout << "Could not write diagnostic report to " << out_file << "\n";
+            return 1;
+        }
+        f << report;
+        std::cout << "Wrote sanitized PlugWine support report to " << out_file << "\n";
+        return 0;
+    }
+    std::cout << report;
+    return 0;
+}
+
+static int cmd_apps(int argc, char** argv) {
+    AppLibrary lib;
+    std::string sub = argc >= 3 ? argv[2] : "list";
+    if (sub == "list") {
+        auto apps = lib.list();
+        if (apps.empty()) {
+            std::cout << "No saved Windows apps yet. Add one via 'longenectl apps add <app.exe>' or in 'plugwine'.\n";
+            return 0;
+        }
+        for (const auto& a : apps) {
+            std::cout << "  [" << a.id << "] " << a.name << " -> " << a.exe_path
+                      << (a.bridge_dlls ? " (WinUSB/HID/SetupAPI bridge)" : "") << "\n";
+        }
+        return 0;
+    }
+    if (sub == "add" && argc >= 4) {
+        SavedApp app;
+        app.exe_path = argv[3];
+        for (int i = 4; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--name" && i + 1 < argc) app.name = argv[++i];
+            else if (a == "--prefix" && i + 1 < argc) app.wine_prefix = argv[++i];
+            else if (a == "--no-bridge") app.bridge_dlls = false;
+        }
+        auto saved = lib.save(std::move(app));
+        std::cout << "Saved app [" << saved.id << "] " << saved.name << " -> " << saved.exe_path << "\n";
+        return 0;
+    }
+    if (sub == "remove" && argc >= 4) {
+        bool ok = lib.remove(argv[3]);
+        std::cout << (ok ? "Removed saved app.\n" : "App id not found.\n");
+        return ok ? 0 : 1;
+    }
+    if (sub == "shortcut" && argc >= 4) {
+        auto found = lib.find(argv[3]);
+        if (!found) {
+            std::cout << "App id not found.\n";
+            return 1;
+        }
+        std::error_code ec;
+        fs::path self = fs::read_symlink("/proc/self/exe", ec);
+        std::string bin = ec || self.empty() ? "plugwine" : self.string();
+        std::string err;
+        auto desk = create_app_desktop_shortcut(*found, bin, err);
+        if (desk.empty()) {
+            std::cout << err << "\n";
+            return 1;
+        }
+        std::cout << "Created desktop menu shortcut: " << desk.string() << "\n";
+        return 0;
+    }
+    std::cout << "Usage: longenectl apps [list | add <app.exe> [--name <n>] [--prefix <dir>] [--no-bridge] | remove <id> | shortcut <id>]\n";
+    return 2;
 }
 
 
@@ -769,6 +870,10 @@ int main(int argc, char** argv) {
         return run_gui_server(opts);
     }
     if (cmd == "install-wine") return cmd_install_wine(argc, argv);
+    if (cmd == "fix-usb") return cmd_fix_usb(argc, argv);
+    if (cmd == "install-pcscd") return cmd_install_pcscd(argc, argv);
+    if (cmd == "apps") return cmd_apps(argc, argv);
+    if (cmd == "trace") return cmd_trace(argc, argv);
     if (cmd == "demo") return cmd_demo();
     if (cmd == "software-dongle") return cmd_software_dongle(argc, argv);
     if (cmd == "probe") return cmd_probe();
@@ -788,8 +893,23 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (cmd == "run") {
-        if (argc < 3) {
-            std::cout << "Usage: longenectl run <program.exe> [args...]\n";
+        bool bridge_dlls = false;
+        std::string wine_prefix;
+        int exe_idx = 2;
+        while (exe_idx < argc) {
+            std::string a = argv[exe_idx];
+            if (a == "--bridge-dlls") {
+                bridge_dlls = true;
+                ++exe_idx;
+            } else if (a == "--prefix" && exe_idx + 1 < argc) {
+                wine_prefix = argv[exe_idx + 1];
+                exe_idx += 2;
+            } else {
+                break;
+            }
+        }
+        if (exe_idx >= argc) {
+            std::cout << "Usage: longenectl run [--bridge-dlls] [--prefix <dir>] <program.exe> [args...]\n";
             return 2;
         }
         std::string wine_bin = find_wine_binary();
@@ -810,9 +930,9 @@ int main(int argc, char** argv) {
             if (wine_bin.empty()) {
                 std::cout << "Wine is not installed, so Windows programs cannot run yet.\n"
                           << "Install it inline with:\n"
-                          << "  longenectl install-wine              (uses your package manager or portable fallback)\n"
-                          << "  longenectl install-wine --portable   (downloads portable Wine, no password needed)\n"
-                          << "or click 'Install Wine Now' inside 'longenectl gui'.\n";
+                          << "  plugwine install-wine              (uses your package manager or portable fallback)\n"
+                          << "  plugwine install-wine --portable   (downloads portable Wine, no password needed)\n"
+                          << "or click 'Install Wine Now' inside 'plugwine'.\n";
                 return 1;
             }
         }
@@ -834,7 +954,7 @@ int main(int argc, char** argv) {
             self_dir = self.parent_path();
         bool target_is_x64 = true;
         {
-            std::ifstream tf(argv[2], std::ios::binary);
+            std::ifstream tf(argv[exe_idx], std::ios::binary);
             if (tf) {
                 std::vector<uint8_t> head(4096);
                 tf.read(reinterpret_cast<char*>(head.data()),
@@ -852,14 +972,57 @@ int main(int argc, char** argv) {
         if (!target_is_x64 && !have_shim)
             std::cout << "Note: 32-bit Windows executable detected (32-bit shim not found); launching directly under Wine.\n";
 
+        // Optional WinUSB / HID / SetupAPI Wine override staging directory.
+        // WinUSB & HID override cleanly via WINEDLLOVERRIDES; SetupAPI is
+        // hooked strictly inside the target Windows app by longene_wine.dll
+        // via PLUGWINE_SETUPAPI_DLL so Wine's own wineboot/services stay clean.
+        fs::path shim_stage_dir;
+        std::string extra_overrides;
+        std::string setupapi_win_path;
+        if (bridge_dlls) {
+            shim_stage_dir = fs::temp_directory_path() /
+                             ("plugwine-shims-" + std::to_string(::getpid()));
+            fs::remove_all(shim_stage_dir, ec);
+            fs::create_directories(shim_stage_dir, ec);
+            struct ShimMap { const char* win_name; const char* src64; const char* src32; };
+            const ShimMap maps[] = {
+                {"winusb.dll", "winusb_longene.dll", "winusb_longene32.dll"},
+                {"hid.dll", "hid_longene.dll", "hid_longene32.dll"},
+            };
+            std::vector<std::string> staged;
+            for (const auto& m : maps) {
+                fs::path src = self_dir / (target_is_x64 ? m.src64 : m.src32);
+                if (fs::exists(src, ec)) {
+                    fs::create_symlink(src, shim_stage_dir / m.win_name, ec);
+                    if (!ec) {
+                        std::string stem = fs::path(m.win_name).stem().string();
+                        staged.push_back(stem);
+                    }
+                }
+            }
+            if (!staged.empty()) {
+                for (size_t i = 0; i < staged.size(); ++i) {
+                    if (i) extra_overrides += ",";
+                    extra_overrides += staged[i];
+                }
+                extra_overrides += "=n,b";
+            }
+            fs::path setup_src =
+                self_dir / (target_is_x64 ? "setupapi_longene.dll" : "setupapi_longene32.dll");
+            if (fs::exists(setup_src, ec)) {
+                setupapi_win_path = "Z:" + setup_src.string();
+                for (char& ch : setupapi_win_path) if (ch == '/') ch = '\\';
+            }
+        }
+
         // Start a localhost-only TCP -> Unix-socket bridge while Wine runs so
-        // longene_wine.dll (which runs under Windows Winsock) reaches longened.
+        // longene_wine.dll / setupapi_longene.dll reach longened.
         fs::path broker_sock = default_broker_socket();
         int tcp_listener = -1;
         uint16_t tcp_port = 0;
         std::atomic<bool> bridge_stop{false};
         std::thread bridge_thread;
-        if (have_shim) {
+        if (have_shim || !extra_overrides.empty() || !setupapi_win_path.empty()) {
             tcp_listener = ::socket(AF_INET, SOCK_STREAM, 0);
             if (tcp_listener >= 0) {
                 int yes = 1;
@@ -940,18 +1103,31 @@ int main(int argc, char** argv) {
         std::string command = "LONGENE_BROKER_SOCKET=" + quote(broker_sock.string());
         if (tcp_port > 0)
             command += " LONGENE_BROKER_TCP=127.0.0.1:" + std::to_string(tcp_port);
+        if (!wine_prefix.empty())
+            command += " WINEPREFIX=" + quote(wine_prefix);
+        if (!setupapi_win_path.empty())
+            command += " PLUGWINE_SETUPAPI_DLL=" + quote(setupapi_win_path);
+        if (!extra_overrides.empty()) {
+            std::string win_stage = "Z:" + shim_stage_dir.string();
+            for (char& ch : win_stage) if (ch == '/') ch = '\\';
+            command += " WINEPATH=" + quote(win_stage) +
+                       " WINEDLLOVERRIDES=" + quote(extra_overrides);
+        }
         command += " " + quote(wine_bin);
         if (have_shim && tcp_port > 0) {
             command += " " + quote(launcher_path.string()) + " " +
                        quote(dll_path.string());
-            std::cout << "Launching under Wine with Longene device shim (127.0.0.1:"
-                      << tcp_port << " -> " << broker_sock.string() << ")...\n";
+            std::cout << "Launching under Wine with PlugWine device shim (127.0.0.1:"
+                      << tcp_port << " -> " << broker_sock.string() << ")"
+                      << (!extra_overrides.empty() ? " + " + extra_overrides : "")
+                      << "...\n";
         } else {
             std::cout << "Launching under Wine...\n";
         }
-        for (int i = 2; i < argc; ++i) command += " " + quote(argv[i]);
+        for (int i = exe_idx; i < argc; ++i) command += " " + quote(argv[i]);
         int rc = std::system(command.c_str());
 
+        if (!shim_stage_dir.empty()) fs::remove_all(shim_stage_dir, ec);
         if (tcp_listener >= 0) {
             bridge_stop.store(true);
             ::shutdown(tcp_listener, SHUT_RDWR);
@@ -959,10 +1135,6 @@ int main(int argc, char** argv) {
             if (bridge_thread.joinable()) bridge_thread.join();
         }
         return rc == 0 ? 0 : 1;
-    }
-    if (cmd == "trace") {
-        std::cout << "trace: use longenectl plan + doctor for a problem report today.\n";
-        return 2;
     }
     usage();
     return 2;

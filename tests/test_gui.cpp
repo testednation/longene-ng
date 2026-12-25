@@ -39,11 +39,12 @@ void test_gui() {
 
     std::string html = http_request(server.port(), "GET", "/");
     assert(html.find("200 OK") != std::string::npos);
-    assert(html.find("Longene-ng") != std::string::npos);
+    assert(html.find("PlugWine") != std::string::npos);
 
     std::string status = http_request(server.port(), "GET", "/api/status");
     assert(status.find("200 OK") != std::string::npos);
     assert(status.find("\"services\":[") != std::string::npos);
+    assert(status.find("\"brand\":\"PlugWine\"") != std::string::npos);
 
     std::string quick = http_request(server.port(), "POST", "/api/software-dongle/test");
     assert(quick.find("\"ok\":true") != std::string::npos);
@@ -68,6 +69,21 @@ void test_gui() {
 
     std::string wst = http_request(server.port(), "GET", "/api/wine/install-status");
     assert(wst.find("\"installing\":false") != std::string::npos);
+
+    std::string fsb = http_request(server.port(), "GET", "/api/fs/browse?dir=/tmp");
+    assert(fsb.find("200 OK") != std::string::npos);
+    assert(fsb.find("\"entries\":[") != std::string::npos);
+
+    std::string tr = http_request(server.port(), "GET", "/api/trace");
+    assert(tr.find("200 OK") != std::string::npos);
+    assert(tr.find("PlugWine") != std::string::npos);
+
+    std::string usbdry = http_request(server.port(), "POST", "/api/usb/fix-permissions?dry_run=1");
+    assert(usbdry.find("\"ok\":true") != std::string::npos);
+
+    std::string rdp = http_request(server.port(), "POST", "/api/vm/rdp?app=C%3A%5CApp%5CTest.exe");
+    assert(rdp.find("\"ok\":true") != std::string::npos);
+    assert(rdp.find("remoteapplicationmode") != std::string::npos);
 
     server.stop();
     assert(!server.running());
