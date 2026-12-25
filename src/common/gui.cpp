@@ -605,6 +605,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
   }
   .adv-only { display: none; }
   body.advanced .adv-only { display: block; }
+  body.advanced .check-item.adv-only { display: flex; }
   body.advanced .adv-row.adv-only { display: flex; }
   body.advanced .card.adv-only { display: flex; }
   .muted-empty {
