@@ -103,3 +103,5 @@ Downloads:
 - [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.0.0/SHA256SUMS.txt)
 
 <!-- latest-release:end -->
+
+**Mirrors:** [GitHub](https://github.com/testednation/longene-ng) · [GitLab](https://gitlab.com/ibay770/longene-ng) · [GitFlic](https://gitflic.ru/project/ibay770/longene-ng)
