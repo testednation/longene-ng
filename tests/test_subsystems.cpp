@@ -60,6 +60,7 @@ void test_subsystems() {
     assert(env.find("dwm") != std::string::npos);
     assert(env.find("gdi") != std::string::npos);
     assert(env.find("appmodel") != std::string::npos);
+    assert(env.find("webview2") != std::string::npos);
 
     // 3. Disable all -> "none"; re-enable all -> "all".
     assert(set_subsystem_enabled("all", false, tmp));

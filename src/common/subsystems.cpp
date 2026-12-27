@@ -97,14 +97,16 @@ std::vector<SubsystemInfo> builtin_catalog() {
         },
         {
             "webview2",
-            "Edge WebView2 Chromium Runtime Bridge",
-            "runtime-policy",
+            "Edge WebView2 Live GDI Presentation Bridge",
+            "in-process-pe",
             true,
-            0u,
+            0x40u,
             {"WebView2Loader.dll", "msedgewebview2.exe", "dcomp.dll"},
-            {"AdditionalBrowserArguments (--no-sandbox/--disable-gpu)",
-             "dcomp=\"\" override", "Fixed-Version .cab unpacker"},
-            "Quicken Classic, SOLIDWORKS IM, CAD/SaaS OAuth login panels"
+            {"CreateCoreWebView2Environment(WithOptions) transparent COM wrapper",
+             "Live CapturePreview -> gdiplus -> BitBlt presentation bridge (fixes blank Wine WebView2)",
+             "AdditionalBrowserArguments (--no-sandbox/--disable-gpu/--disable-software-rasterizer/--disable-direct-composition)",
+             "dcomp=\"\" override + Fixed-Version .cab unpacker"},
+            "SOLIDWORKS Installation Manager, Quicken Classic, Solid Edge, CAD/SaaS WebView2 UIs"
         },
         {
             "hardware",

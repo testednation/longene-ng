@@ -24,9 +24,10 @@
 #define PW_SUBSYS_GDI       0x08u
 #define PW_SUBSYS_APPMODEL  0x10u
 #define PW_SUBSYS_WTS       0x20u
-#define PW_SUBSYS_ALL       0x3Fu
+#define PW_SUBSYS_WEBVIEW2  0x40u
+#define PW_SUBSYS_ALL       0x7Fu
 
-#define PW_SUBSYS_COUNT     6
+#define PW_SUBSYS_COUNT     7
 
 typedef FARPROC(WINAPI* PW_PFN_GetProcAddress)(HMODULE, LPCSTR);
 

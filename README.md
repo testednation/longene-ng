@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.3.0">Download v4.3.0</a> ·
+  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.3.1">Download v4.3.1</a> ·
   <a href="docs/HOW_TO_USE.md">How to Use</a> ·
   <a href="docs/BEGINNERS.md">Beginner Guide</a> ·
   <a href="docs/WINE_GAPS.md">Wine Gaps Status</a>
@@ -22,18 +22,18 @@
   <img src="screenshots/gui-home.png" alt="PlugWine 1-Click Beginner GUI" width="900" />
 </p>
 
-*The built-in zero-dependency 1-click GUI (`plugwine`) — install Wine inline, toggle modular Windows 10/11 Subsystem Translators, fix USB permissions in one click, create isolated App Bottles with curated recipes, fix black WebView2 login screens, safely unpack `.msix`/`.appx` Store apps, bridge live licence services, watch live dongle/Smart Card I/O, and launch Turnkey Tier 4 Seamless RemoteApp micro-VMs.*
+*The built-in zero-dependency 1-click GUI (`plugwine`) — install Wine inline, toggle modular Windows 10/11 Subsystem Translators, fix USB permissions in one click, create isolated App Bottles with curated recipes, fix blank WebView2 windows with PlugWine's live GDI Presentation Bridge, safely unpack `.msix`/`.appx` Store apps, bridge live licence services, watch live dongle/Smart Card I/O, and launch Turnkey Tier 4 Seamless RemoteApp micro-VMs.*
 
 ## Quick Start (No Terminal Needed)
 
 1. **Universal single-file runner** (any 64-bit Linux distro):
-   Download [`PlugWine-v4.3.0-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.3.0/PlugWine-v4.3.0-x86_64.run), make it executable, and run or double-click it:
+   Download [`PlugWine-v4.3.1-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.3.1/PlugWine-v4.3.1-x86_64.run), make it executable, and run or double-click it:
    ```bash
-   chmod +x PlugWine-v4.3.0-x86_64.run && ./PlugWine-v4.3.0-x86_64.run
+   chmod +x PlugWine-v4.3.1-x86_64.run && ./PlugWine-v4.3.1-x86_64.run
    ```
 2. **Debian / Ubuntu `.deb`** (adds **PlugWine** to your Applications Menu):
    ```bash
-   sudo apt install ./plugwine-v4.3.0-linux-x86_64.deb
+   sudo apt install ./plugwine-v4.3.1-linux-x86_64.deb
    ```
 3. **Terminal / Power Users**:
    ```bash
@@ -51,7 +51,8 @@
 
 ## What PlugWine Does
 
-- **Modular Windows 10/11 Subsystem Translation Layer** *(6 in-process PE translators + 2 runtime/IPC layers — zero extra PE link dependencies)*:
+- **Modular Windows 10/11 Subsystem Translation Layer** *(7 in-process PE translators + hardware IPC bridge — zero extra PE link dependencies)*:
+  - **`webview2`** (`WebView2Loader.dll` / `msedgewebview2.exe`): **Live GDI Presentation Bridge** that fixes Wine's blank/transparent embedded WebView2 bug (`vis=(0,0)-(0,0)` on cross-process `Chrome_WidgetWin_1`) by transparently intercepting `CreateCoreWebView2Environment(WithOptions)`, capturing live in-memory Chromium frames via `CreateStreamOnHGlobal` → `ICoreWebView2::CapturePreview` → `gdiplus.dll`, and `BitBlt`ing them into the exact `get_Bounds()` rect on `parent_hwnd` while `Chrome_RenderWidgetHostHWND` handles real clicks, scrolling, and keyboard input natively.
   - **`winrt`** (`combase.dll` / `api-ms-win-core-winrt-*`): `RoGetActivationFactory` & `RoActivateInstance` translation for `WebAuthenticationCoreManager`, `UISettings` (`IUISettings3::GetColorValue`), `ApiInformation`, `NetworkInformation` (`IConnectionProfile`), telemetry/education/MSIX runtime classes when upstream Wine returns failure.
   - **`shell`** (`ole32.dll`, `shell32.dll`, `shcore.dll`): Full `IFileOperation` COM implementation (`CopyItem`/`CopyItems`, `MoveItem`/`MoveItems`, `DeleteItem`/`DeleteItems` recursive, `RenameItem`/`RenameItems`, `NewItem`, `IShellItemArray` enumeration), `GetScaleFactorForMonitor`, `GetDpiForMonitor`, `SetProcessDpiAwareness`, and `Set/GetCurrentProcessExplicitAppUserModelID`.
   - **`dwm`** (`dwmapi.dll`, `user32.dll`): Win10/11 `DwmSetWindowAttribute`/`DwmGetWindowAttribute` (Dark Mode, rounded corners, Mica backdrop), `DwmIsCompositionEnabled`, `DwmExtendFrameIntoClientArea`, `RegisterTouchWindow`/`SetGestureConfig`, and `SetProcess/ThreadDpiAwarenessContext`.
@@ -62,7 +63,7 @@
 - **1-Click Beginner GUI (`plugwine`)**: visual `.exe` file picker, **My Saved Apps** library with 1-click Linux Applications Menu shortcuts, **Subsystems** translator toggles, **App Bottles & Curated Recipes**, drag-and-drop **MSIX / AppX Unpacker**, 1-click **WebView2 Black-Login Fix**, **Fix USB Permissions**, inline **Wine 11.23 WoW64 installer** (distro package manager or passwordless portable Wine), 32-bit WoW64/VC++/WineASIO health checks, **LAN Licence Server Scanner**, **Live I/O Activity Monitor**, and **Turnkey Tier 4 Micro-VM / Seamless RemoteApp** controls.
 - **Open-Source App Bottles, WebView2 Fix & Safe MSIX Unpacker** *(closes top CrossOver gaps)*:
   - Curated isolated Wine bottles (`finance-quicken`, `cad-solidworks`, `creative-affinity`, `audio-daw`, `industrial-plc`, `legacy-32bit`) with 1-click `vcrun`, `.NET`, `corefonts`, `DXVK`, `WebView2`, and `WineASIO` setup.
-  - **WebView2 Wine Fix**: writes official Edge WebView2 `AdditionalBrowserArguments` (`--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox`) & optional `BrowserExecutableFolder` policies (with headless `WINEDLLOVERRIDES` so WoW64 prefixes never block on Mono/Gecko prompts) + auto-injects launch env vars to fix black login/webview windows in Quicken, SOLIDWORKS, Solid Edge, and Xara Designer Pro+.
+  - **WebView2 Wine Fix**: writes official Edge WebView2 `AdditionalBrowserArguments` (`--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --disable-software-rasterizer --disable-direct-composition`) & optional `BrowserExecutableFolder` policies + auto-merges `dcomp=` into `WINEDLLOVERRIDES` at launch.
   - **Safe MSIX / AppX Unpacker**: unpacks `.msix`/`.appx` packages safely (zero Store / `Add-AppxPackage` needed), parses `AppxManifest.xml`, and saves runnable `.exe` entry points directly into **My Apps**.
 - **64-bit & 32-bit Wine Hardware & Launcher Shims**:
   - `longene_wine{,32}.dll` + `longene_launcher{,32}.exe`: `CreateFileA/W`, `DeviceIoControl`, `ReadFile`, `WriteFile`, `CancelIo`/`CancelIoEx`, `GetOverlappedResult` (`OVERLAPPED` event signaling), `WM_DEVICECHANGE` hot-plug broadcasts, same-arch `CreateProcessA/W` child injection propagation, and **managed `.NET` CLR detection** (`IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR`) so `.NET 4.8` apps like SOLIDWORKS eDrawings launch cleanly without pre-`_CorExeMain` remote-thread faults.
@@ -75,11 +76,12 @@
 ### Real-World Desktop App Showcases
 
 <p align="center">
-  <img src="screenshots/xara-designer-pro-plus.png" alt="Xara Designer Pro+ v25.1 running on Linux under PlugWine" width="440" />
-  <img src="screenshots/solidworks-edrawings-2027.png" alt="SOLIDWORKS eDrawings 2027 SP0 running on Linux under PlugWine" width="440" />
+  <img src="screenshots/xara-designer-pro-plus.png" alt="Xara Designer Pro+ v25.1 running on Linux under PlugWine" width="290" />
+  <img src="screenshots/solidworks-edrawings-2027.png" alt="SOLIDWORKS eDrawings 2027 SP0 running on Linux under PlugWine" width="290" />
+  <img src="screenshots/webview2-gdi-bridge.png" alt="SOLIDWORKS 2024 SP0.1 WebView2 UI rendered live via PlugWine GDI Bridge" width="290" />
 </p>
 
-*Left: Official 64-bit **Xara Designer Pro+ v25.1** unblocked by PlugWine's built-in `IFileOperation` COM shim and `RoundRect(1x1)` `dibdrv` crash guard. Right: Official 64-bit **SOLIDWORKS eDrawings 2027 SP0** running under PlugWine with `.NET Framework 4.8` and CLR-safe launcher detection.*
+*Left: Official 64-bit **Xara Designer Pro+ v25.1** unblocked by PlugWine's `IFileOperation` COM shim and `RoundRect(1x1)` `dibdrv` guard. Center: Official 64-bit **SOLIDWORKS eDrawings 2027 SP0** running under PlugWine with `.NET Framework 4.8` and CLR-safe launcher detection. Right: **SOLIDWORKS 2024 SP0.1 Installation Manager** WebView2 HTML wizard rendered live & interactively under Wine 11.23 via PlugWine's automatic **WebView2 Live GDI Presentation Bridge**.*
 
 ## Build From Source
 
@@ -116,16 +118,16 @@ No dongle emulation, no licence-response synthesis, no patching out licence chec
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest Release: PlugWine 4.3.0 *(powered by Longene-ng)*
+## Latest Release: PlugWine 4.3.1 *(powered by Longene-ng)*
 
-Released 2026-12-27. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.3.0)
+Released 2026-12-27. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.3.1)
 
 Downloads:
-- [PlugWine-v4.3.0-x86_64.run](https://github.com/testednation/longene-ng/releases/download/v4.3.0/PlugWine-v4.3.0-x86_64.run) *(1-click universal Linux runner)*
-- [plugwine-v4.3.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v4.3.0/plugwine-v4.3.0-linux-x86_64.deb)
-- [plugwine-v4.3.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.3.0/plugwine-v4.3.0-linux-x86_64.tar.gz)
-- [plugwine-v4.3.0-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.3.0/plugwine-v4.3.0-linux-i386.tar.gz)
-- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.3.0/SHA256SUMS.txt)
+- [PlugWine-v4.3.1-x86_64.run](https://github.com/testednation/longene-ng/releases/download/v4.3.1/PlugWine-v4.3.1-x86_64.run) *(1-click universal Linux runner)*
+- [plugwine-v4.3.1-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v4.3.1/plugwine-v4.3.1-linux-x86_64.deb)
+- [plugwine-v4.3.1-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.3.1/plugwine-v4.3.1-linux-x86_64.tar.gz)
+- [plugwine-v4.3.1-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.3.1/plugwine-v4.3.1-linux-i386.tar.gz)
+- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.3.1/SHA256SUMS.txt)
 
 <!-- latest-release:end -->
 

@@ -1526,12 +1526,24 @@ int main(int argc, char** argv) {
             command += " PLUGWINE_SETUPAPI_DLL=" + quote(setupapi_win_path);
         if (!winscard_win_path.empty())
             command += " PLUGWINE_WINSCARD_DLL=" + quote(winscard_win_path);
+        std::string merged_overrides;
+        if (const char* env_ov = std::getenv("WINEDLLOVERRIDES"); env_ov && *env_ov)
+            merged_overrides = env_ov;
+        auto append_ov = [&](const std::string& item) {
+            if (item.empty()) return;
+            if (!merged_overrides.empty()) merged_overrides += ";";
+            merged_overrides += item;
+        };
         if (!extra_overrides.empty()) {
             std::string win_stage = "Z:" + shim_stage_dir.string();
             for (char& ch : win_stage) if (ch == '/') ch = '\\';
-            command += " WINEPATH=" + quote(win_stage) +
-                       " WINEDLLOVERRIDES=" + quote(extra_overrides);
+            command += " WINEPATH=" + quote(win_stage);
+            append_ov(extra_overrides);
         }
+        if (merged_overrides.find("dcomp=") == std::string::npos)
+            append_ov("dcomp=");
+        if (!merged_overrides.empty())
+            command += " WINEDLLOVERRIDES=" + quote(merged_overrides);
         command += " " + quote(wine_bin);
         if (have_shim && tcp_port > 0) {
             command += " " + quote(launcher_path.string()) + " " +
