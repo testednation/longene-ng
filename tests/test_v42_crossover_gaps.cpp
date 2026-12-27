@@ -240,6 +240,11 @@ void test_v42_crossover_gaps() {
             if (p.service == "lmgrd" && p.tcp_port == 27000) has_flex = true;
         }
         assert(has_ilok && has_flex);
+        auto creative = find_app_recipe("creative-affinity");
+        assert(creative.has_value());
+        assert(creative->name.find("Xara") != std::string::npos);
+        assert(std::find(creative->components.begin(), creative->components.end(),
+                         "webview2-fixed") != creative->components.end());
     }
 
     fs::remove_all(tmp, ec);

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.2.0">Download v4.2.0</a> ·
+  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.2.1">Download v4.2.1</a> ·
   <a href="docs/HOW_TO_USE.md">How to Use</a> ·
   <a href="docs/BEGINNERS.md">Beginner Guide</a> ·
   <a href="docs/WINE_GAPS.md">Wine Gaps Status</a>
@@ -27,13 +27,13 @@
 ## Quick Start (No Terminal Needed)
 
 1. **Universal single-file runner** (any 64-bit Linux distro):
-   Download [`PlugWine-v4.2.0-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.2.0/PlugWine-v4.2.0-x86_64.run), make it executable, and run or double-click it:
+   Download [`PlugWine-v4.2.1-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.2.1/PlugWine-v4.2.1-x86_64.run), make it executable, and run or double-click it:
    ```bash
-   chmod +x PlugWine-v4.2.0-x86_64.run && ./PlugWine-v4.2.0-x86_64.run
+   chmod +x PlugWine-v4.2.1-x86_64.run && ./PlugWine-v4.2.1-x86_64.run
    ```
 2. **Debian / Ubuntu `.deb`** (adds **PlugWine** to your Applications Menu):
    ```bash
-   sudo apt install ./plugwine-v4.2.0-linux-x86_64.deb
+   sudo apt install ./plugwine-v4.2.1-linux-x86_64.deb
    ```
 3. **Terminal / Power Users**:
    ```bash
@@ -52,15 +52,24 @@
 - **1-Click Beginner GUI (`plugwine`)**: visual `.exe` file picker, **My Saved Apps** library with 1-click Linux Applications Menu shortcuts, **App Bottles & Curated Recipes**, drag-and-drop **MSIX / AppX Unpacker**, 1-click **WebView2 Black-Login Fix**, **Fix USB Permissions**, inline **Wine installer** (distro package manager or passwordless portable Wine), 32-bit WoW64/VC++/WineASIO health checks, **LAN Licence Server Scanner**, **Live I/O Activity Monitor**, and **Turnkey Tier 4 Micro-VM / Seamless RemoteApp** controls.
 - **Open-Source App Bottles, WebView2 Fix & Safe MSIX Unpacker** *(closes top CrossOver gaps)*:
   - Curated isolated Wine bottles (`finance-quicken`, `cad-solidworks`, `creative-affinity`, `audio-daw`, `industrial-plc`, `legacy-32bit`) with 1-click `vcrun`, `.NET`, `corefonts`, `DXVK`, `WebView2`, and `WineASIO` setup.
-  - **WebView2 Wine Fix**: writes official Edge WebView2 `AdditionalBrowserArguments` (`--no-sandbox --disable-gpu ...`) & optional `BrowserExecutableFolder` policies + auto-injects launch env vars to fix black login windows in Quicken, SOLIDWORKS, and Solid Edge.
+  - **WebView2 Wine Fix**: writes official Edge WebView2 `AdditionalBrowserArguments` (`--no-sandbox --disable-gpu ...`) & optional `BrowserExecutableFolder` policies (with headless `WINEDLLOVERRIDES` so WoW64 prefixes never block on Mono/Gecko prompts) + auto-injects launch env vars to fix black login windows in Quicken, SOLIDWORKS, Solid Edge, and Xara Designer Pro+.
   - **Safe MSIX / AppX Unpacker**: unpacks `.msix`/`.appx` packages safely (zero Store / `Add-AppxPackage` needed), parses `AppxManifest.xml`, and saves runnable `.exe` entry points directly into **My Apps**.
-- **64-bit & 32-bit Wine Hardware Shims**:
+- **64-bit & 32-bit Wine Hardware & Desktop Compatibility Shims**:
   - `longene_wine{,32}.dll` + `longene_launcher{,32}.exe`: `CreateFileA/W`, `DeviceIoControl`, `ReadFile`, `WriteFile`, `CancelIo`/`CancelIoEx`, `GetOverlappedResult` (`OVERLAPPED` event signaling), `WM_DEVICECHANGE` hot-plug broadcasts, and automatic `CreateProcessA/W` **child-process injection propagation**.
+  - **Built-in Desktop App Wine Bug Fixes** *(zero extra PE link dependencies)*: working **`IFileOperation` COM shim** (`CopyItem`/`MoveItem`/`DeleteItem`/`PerformOperations`, bypassing upstream Wine's `E_NOTIMPL` stub that breaks Xara Designer Pro+ and WinMerge) + **GDI `RoundRect` (`w<2 || h<2` → `Rectangle`) & degenerate `Polyline`/`Polygon` guard** preventing upstream Wine `dibdrv` `solid_pen_lines: Assertion 'num >= 2' failed` crashes.
   - `winusb_longene{,32}.dll`, `hid_longene{,32}.dll`, `setupapi_longene{,32}.dll`, and `winscard_longene{,32}.dll`: WinUSB, HID, SetupAPI device-interface discovery, and WinSCard Smart Card / CCID token forwarding (target-process-only hooking).
 - **Real User-Space Hardware Backends & Persistent Driver Registry**:
   - Linux `hidraw` (`/dev/hidraw*`), `tty` serial (`/dev/ttyUSB*`/`/dev/ttyACM*` + RS-485), `parport` (`/dev/parport*` legacy LPT), deterministic USB Descriptor & URB Replay backend, 26-device Hardware Compatibility DB, and persistent `DriverRegistry` + INF `AddReg` parser wired into `Zw*Key` inside the seccomp `.sys` sandbox (64-bit & 32-bit).
 - **Commercial Licence Service Bridge & Remote LAN Dongle Relay**: persistent TCP proxy + LAN auto-discovery (`plugwine discover`) + token-authenticated remote dongle sharing (`plugwine share` / `plugwine connect`), covering CodeMeter, Guardant, Sentinel, WibuKey, MARX, FlexNet/Autodesk, PACE iLok, and Steinberg eLicenser.
 - **Tier 3 VFIO & Turnkey Tier 4 KVM Seamless Micro-VM**: PCI BAR/DMA/IRQ data path (`plugwine pci-probe`) and turnkey QEMU/KVM + OVMF + USB passthrough + FreeRDP Seamless RemoteApp (`plugwine vm quickstart` & `plugwine vm launch-app`) for Office 365, Adobe CC, Visual Studio, Revit, and kernel-filter drivers.
+
+### Real-World Desktop App Showcase: Xara Designer Pro+ v25.1
+
+<p align="center">
+  <img src="screenshots/xara-designer-pro-plus.png" alt="Xara Designer Pro+ v25.1 running on Linux under PlugWine" width="820" />
+</p>
+
+*Official 64-bit **Xara Designer Pro+ v25.1** installed and launched on Linux via `plugwine install-wine --portable` + `plugwine bottle create xara-designer --recipe creative-affinity` + `plugwine run --bottle xara-designer DesignerPro.exe`, unblocked by PlugWine's built-in `IFileOperation` COM shim and `RoundRect(1x1)` `dibdrv` crash guard.*
 
 ## Build From Source
 
@@ -97,16 +106,16 @@ No dongle emulation, no licence-response synthesis, no patching out licence chec
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest Release: PlugWine 4.2.0 *(powered by Longene-ng)*
+## Latest Release: PlugWine 4.2.1 *(powered by Longene-ng)*
 
-Released 2026-12-25. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.2.0)
+Released 2026-12-26. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.2.1)
 
 Downloads:
-- [PlugWine-v4.2.0-x86_64.run](https://github.com/testednation/longene-ng/releases/download/v4.2.0/PlugWine-v4.2.0-x86_64.run) *(1-click universal Linux runner)*
-- [plugwine-v4.2.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v4.2.0/plugwine-v4.2.0-linux-x86_64.deb)
-- [plugwine-v4.2.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.2.0/plugwine-v4.2.0-linux-x86_64.tar.gz)
-- [plugwine-v4.2.0-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.2.0/plugwine-v4.2.0-linux-i386.tar.gz)
-- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.2.0/SHA256SUMS.txt)
+- [PlugWine-v4.2.1-x86_64.run](https://github.com/testednation/longene-ng/releases/download/v4.2.1/PlugWine-v4.2.1-x86_64.run) *(1-click universal Linux runner)*
+- [plugwine-v4.2.1-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v4.2.1/plugwine-v4.2.1-linux-x86_64.deb)
+- [plugwine-v4.2.1-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.2.1/plugwine-v4.2.1-linux-x86_64.tar.gz)
+- [plugwine-v4.2.1-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.2.1/plugwine-v4.2.1-linux-i386.tar.gz)
+- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.2.1/SHA256SUMS.txt)
 
 <!-- latest-release:end -->
 

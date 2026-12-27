@@ -1,5 +1,5 @@
 #pragma once
 namespace longene {
-inline constexpr const char* kVersion = "4.2.0";
-inline constexpr const char* kCodename = "PlugWine — App Bottles, WebView2 Fix, MSIX Unpacker & Turnkey Tier 4 VM";
+inline constexpr const char* kVersion = "4.2.1";
+inline constexpr const char* kCodename = "PlugWine — Desktop Wine Shims (IFileOperation + GDI dibdrv), Bottles & WebView2";
 }  // namespace longene

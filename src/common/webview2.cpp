@@ -224,6 +224,7 @@ WebView2SetupResult configure_webview2_for_prefix(
         std::map<std::string, std::string> env = {
             {"WINEPREFIX", pfx.string()},
             {"WINEDEBUG", "-all"},
+            {"WINEDLLOVERRIDES", "mscoree,mshtml="},
         };
         int rc = run_argv_quiet({wine, "regedit", "/S", res.reg_file.string()}, env);
         if (rc == 0) {
