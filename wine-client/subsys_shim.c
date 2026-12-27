@@ -1,0 +1,1757 @@
+/* PlugWine Modular Windows Subsystem Translation Layer (wine-client/subsys_shim.c)
+ *
+ * Compiled into both 64-bit longene_wine.dll and 32-bit longene_wine32.dll.
+ * Zero extra PE link dependencies: only kernel32.dll and msvcrt.dll are
+ * referenced directly; combase/ole32/gdi32/user32/shell32/shcore/dwmapi/wtsapi32
+ * are resolved dynamically through the saved raw GetProcAddress pointer.
+ *
+ * Environment control:
+ *   PLUGWINE_SUBSYS=all          (default when unset)
+ *   PLUGWINE_SUBSYS=none         (disable all subsystem translators)
+ *   PLUGWINE_SUBSYS=winrt,shell  (enable only listed subsystems)
+ *   PLUGWINE_SUBSYS=-winrt,-wts  (start from all, disable listed subsystems)
+ */
+#include "subsys_shim.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+/* ---------------------------------------------------------------------------
+ * Global state & env-driven mask
+ * --------------------------------------------------------------------------- */
+static PW_PFN_GetProcAddress g_raw_GetProcAddress = NULL;
+static uint32_t g_subsys_mask = PW_SUBSYS_ALL;
+static volatile LONG g_subsys_hits[PW_SUBSYS_COUNT] = {0, 0, 0, 0, 0, 0};
+static CRITICAL_SECTION g_subsys_lock;
+static int g_subsys_lock_init = 0;
+
+static void record_hit(int idx) {
+    if (idx >= 0 && idx < PW_SUBSYS_COUNT) InterlockedIncrement(&g_subsys_hits[idx]);
+}
+
+static uint32_t name_to_bit(const char* tok) {
+    if (_stricmp(tok, "winrt") == 0) return PW_SUBSYS_WINRT;
+    if (_stricmp(tok, "shell") == 0 || _stricmp(tok, "shell-fileop") == 0) return PW_SUBSYS_SHELL;
+    if (_stricmp(tok, "dwm") == 0 || _stricmp(tok, "dwm-window") == 0) return PW_SUBSYS_DWM;
+    if (_stricmp(tok, "gdi") == 0 || _stricmp(tok, "gdi-dibdrv") == 0) return PW_SUBSYS_GDI;
+    if (_stricmp(tok, "appmodel") == 0 || _stricmp(tok, "msix") == 0) return PW_SUBSYS_APPMODEL;
+    if (_stricmp(tok, "wts") == 0 || _stricmp(tok, "session") == 0) return PW_SUBSYS_WTS;
+    if (_stricmp(tok, "all") == 0) return PW_SUBSYS_ALL;
+    return 0;
+}
+
+static void parse_subsys_env(void) {
+    char buf[256] = {0};
+    DWORD n = GetEnvironmentVariableA("PLUGWINE_SUBSYS", buf, sizeof(buf));
+    if (n == 0 || n >= sizeof(buf)) {
+        g_subsys_mask = PW_SUBSYS_ALL;
+        return;
+    }
+    if (_stricmp(buf, "none") == 0 || _stricmp(buf, "off") == 0 || strcmp(buf, "0") == 0) {
+        g_subsys_mask = 0;
+        return;
+    }
+    if (_stricmp(buf, "all") == 0 || _stricmp(buf, "on") == 0 || strcmp(buf, "1") == 0) {
+        g_subsys_mask = PW_SUBSYS_ALL;
+        return;
+    }
+    int has_positive = 0;
+    char tmp[256];
+    strncpy(tmp, buf, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = '\0';
+    for (char* p = tmp; *p;) {
+        while (*p == ' ' || *p == ',' || *p == ';') ++p;
+        if (!*p) break;
+        if (*p != '-') { has_positive = 1; break; }
+        while (*p && *p != ',' && *p != ';') ++p;
+    }
+    uint32_t mask = has_positive ? 0u : PW_SUBSYS_ALL;
+    char* p = buf;
+    while (*p) {
+        while (*p == ' ' || *p == ',' || *p == ';') ++p;
+        if (!*p) break;
+        char* start = p;
+        while (*p && *p != ',' && *p != ';' && *p != ' ') ++p;
+        char saved = *p;
+        *p = '\0';
+        if (start[0] == '-') {
+            mask &= ~name_to_bit(start + 1);
+        } else {
+            mask |= name_to_bit(start);
+        }
+        *p = saved;
+    }
+    g_subsys_mask = mask;
+}
+
+static FARPROC raw_proc(HMODULE m, const char* name) {
+    if (!m || !name) return NULL;
+    return g_raw_GetProcAddress ? g_raw_GetProcAddress(m, name)
+                                : GetProcAddress(m, name);
+}
+
+/* ---------------------------------------------------------------------------
+ * Minimal GUID & COM/WinRT helpers (zero ole32/combase link deps)
+ * --------------------------------------------------------------------------- */
+typedef struct {
+    DWORD Data1;
+    WORD Data2;
+    WORD Data3;
+    BYTE Data4[8];
+} PW_GUID;
+
+static int pw_guid_eq(const void* a, const void* b) {
+    return a && b && memcmp(a, b, sizeof(PW_GUID)) == 0;
+}
+
+static const PW_GUID kPW_IID_IUnknown = {
+    0x00000000u, 0x0000u, 0x0000u,
+    {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const PW_GUID kPW_IID_IInspectable = {
+    0xaf86e2e0u, 0xb12du, 0x4c6au,
+    {0x9c, 0x5a, 0xd7, 0xaa, 0x65, 0x10, 0x1e, 0x90}};
+static const PW_GUID kPW_IID_IActivationFactory = {
+    0x00000035u, 0x0000u, 0x0000u,
+    {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+static const PW_GUID kPW_IID_IAgileObject = {
+    0x94ea2b94u, 0xe9ccu, 0x49e0u,
+    {0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90}};
+
+static const PW_GUID kPW_CLSID_FileOperation = {
+    0x3ad05575u, 0x8857u, 0x4850u,
+    {0x92, 0x77, 0x11, 0xb8, 0x5b, 0xdb, 0x8e, 0x09}};
+static const PW_GUID kPW_IID_IFileOperation = {
+    0x947aab5fu, 0x0a5cu, 0x4c13u,
+    {0xb4, 0xd6, 0x4b, 0xf7, 0x83, 0x6f, 0xc9, 0xf8}};
+static const PW_GUID kPW_IID_IShellItem = {
+    0x43826d1eu, 0xe718u, 0x42eeu,
+    {0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe}};
+static const PW_GUID kPW_IID_IShellItemArray = {
+    0xb63ea76du, 0x1f85u, 0x456fu,
+    {0xa1, 0x9c, 0x48, 0x15, 0x9e, 0xfa, 0x85, 0x8b}};
+
+/* WinRT interface GUIDs */
+static const PW_GUID kPW_IID_IUISettings3 = {
+    0x03021be4u, 0x5254u, 0x4781u,
+    {0x81, 0x94, 0x51, 0x68, 0xf7, 0xd0, 0x6d, 0x7b}};
+static const PW_GUID kPW_IID_IApiInformationStatics = {
+    0x997439feu, 0xf681u, 0x4a11u,
+    {0xb4, 0x16, 0xc1, 0x3a, 0x47, 0xe8, 0xba, 0x36}};
+static const PW_GUID kPW_IID_INetworkInformationStatics = {
+    0x5074f851u, 0x950du, 0x4165u,
+    {0x9c, 0x15, 0x36, 0x56, 0x19, 0x48, 0x1e, 0xea}};
+static const PW_GUID kPW_IID_IConnectionProfile = {
+    0x71ba143cu, 0x598eu, 0x49d0u,
+    {0x84, 0xeb, 0x8f, 0xeb, 0xae, 0xdc, 0xc1, 0x95}};
+
+typedef void* PW_HSTRING;
+typedef const WCHAR*(WINAPI* PFN_WindowsGetStringRawBuffer)(PW_HSTRING, UINT32*);
+typedef HRESULT(WINAPI* PFN_WindowsCreateString)(const WCHAR*, UINT32, PW_HSTRING*);
+typedef HRESULT(WINAPI* PFN_RoGetActivationFactory)(PW_HSTRING, const void*, void**);
+typedef HRESULT(WINAPI* PFN_RoActivateInstance)(PW_HSTRING, void**);
+typedef HRESULT(WINAPI* PFN_CoCreateInstance)(const void*, void*, DWORD, const void*, void**);
+typedef void*(WINAPI* PFN_CoTaskMemAlloc)(SIZE_T);
+typedef void(WINAPI* PFN_CoTaskMemFree)(void*);
+
+static PFN_WindowsGetStringRawBuffer g_real_WindowsGetStringRawBuffer = NULL;
+static PFN_WindowsCreateString g_real_WindowsCreateString = NULL;
+static PFN_RoGetActivationFactory g_real_RoGetActivationFactory = NULL;
+static PFN_RoActivateInstance g_real_RoActivateInstance = NULL;
+static PFN_CoCreateInstance g_real_CoCreateInstance = NULL;
+static PFN_CoTaskMemAlloc g_real_CoTaskMemAlloc = NULL;
+static PFN_CoTaskMemFree g_real_CoTaskMemFree = NULL;
+
+static const WCHAR* pw_hstring_str(PW_HSTRING hs) {
+    if (!hs) return NULL;
+    if (g_real_WindowsGetStringRawBuffer) {
+        UINT32 len = 0;
+        return g_real_WindowsGetStringRawBuffer(hs, &len);
+    }
+    return NULL;
+}
+
+/* ===========================================================================
+ * SUBSYSTEM 1: WinRT Runtime & Activation Translator (combase.dll)
+ * =========================================================================== */
+typedef struct {
+    BYTE A;
+    BYTE R;
+    BYTE G;
+    BYTE B;
+} PW_UIColor;
+
+/* --- 1A. Windows.UI.ViewManagement.UISettings (IUISettings3) --- */
+typedef struct PW_UISettings PW_UISettings;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_UISettings*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_UISettings*);
+    ULONG(WINAPI* Release)(PW_UISettings*);
+    HRESULT(WINAPI* GetIids)(PW_UISettings*, ULONG*, void**);
+    HRESULT(WINAPI* GetRuntimeClassName)(PW_UISettings*, PW_HSTRING*);
+    HRESULT(WINAPI* GetTrustLevel)(PW_UISettings*, int*);
+    HRESULT(WINAPI* GetColorValue)(PW_UISettings*, int, PW_UIColor*);
+} PW_UISettingsVtbl;
+
+struct PW_UISettings {
+    const PW_UISettingsVtbl* lpVtbl;
+    LONG ref;
+};
+
+static ULONG WINAPI pw_ui_AddRef(PW_UISettings* s) { return (ULONG)InterlockedIncrement(&s->ref); }
+static ULONG WINAPI pw_ui_Release(PW_UISettings* s) {
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) free(s);
+    return r;
+}
+static HRESULT WINAPI pw_ui_QueryInterface(PW_UISettings* s, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) ||
+        pw_guid_eq(riid, &kPW_IID_IInspectable) ||
+        pw_guid_eq(riid, &kPW_IID_IAgileObject) ||
+        pw_guid_eq(riid, &kPW_IID_IUISettings3)) {
+        *ppv = s;
+        pw_ui_AddRef(s);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI pw_ui_GetIids(PW_UISettings* s, ULONG* c, void** iids) {
+    (void)s; if (c) *c = 0; if (iids) *iids = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_ui_GetRuntimeClassName(PW_UISettings* s, PW_HSTRING* name) {
+    (void)s;
+    if (!name) return E_POINTER;
+    *name = NULL;
+    if (g_real_WindowsCreateString) {
+        const WCHAR* cls = L"Windows.UI.ViewManagement.UISettings";
+        return g_real_WindowsCreateString(cls, (UINT32)wcslen(cls), name);
+    }
+    return S_OK;
+}
+static HRESULT WINAPI pw_ui_GetTrustLevel(PW_UISettings* s, int* lvl) {
+    (void)s; if (lvl) *lvl = 0; return S_OK;
+}
+static HRESULT WINAPI pw_ui_GetColorValue(PW_UISettings* s, int color_type, PW_UIColor* out) {
+    (void)s;
+    if (!out) return E_POINTER;
+    record_hit(0);
+    /* Standard Windows 10/11 Light Theme palette (UIColorType enum 0..8) */
+    switch (color_type) {
+        case 0: /* Background */   out->A = 255; out->R = 255; out->G = 255; out->B = 255; break;
+        case 1: /* Foreground */   out->A = 255; out->R = 0;   out->G = 0;   out->B = 0;   break;
+        case 2: /* AccentDark3 */  out->A = 255; out->R = 0;   out->G = 57;  out->B = 102; break;
+        case 3: /* AccentDark2 */  out->A = 255; out->R = 0;   out->G = 78;  out->B = 140; break;
+        case 4: /* AccentDark1 */  out->A = 255; out->R = 0;   out->G = 103; out->B = 184; break;
+        case 5: /* Accent */       out->A = 255; out->R = 0;   out->G = 120; out->B = 215; break;
+        case 6: /* AccentLight1 */ out->A = 255; out->R = 66;  out->G = 156; out->B = 227; break;
+        case 7: /* AccentLight2 */ out->A = 255; out->R = 118; out->G = 185; out->B = 237; break;
+        case 8: /* AccentLight3 */ out->A = 255; out->R = 166; out->G = 216; out->B = 255; break;
+        default:                   out->A = 255; out->R = 0;   out->G = 120; out->B = 215; break;
+    }
+    return S_OK;
+}
+static const PW_UISettingsVtbl g_pw_ui_vtbl = {
+    pw_ui_QueryInterface, pw_ui_AddRef, pw_ui_Release,
+    pw_ui_GetIids, pw_ui_GetRuntimeClassName, pw_ui_GetTrustLevel,
+    pw_ui_GetColorValue
+};
+static PW_UISettings* pw_create_ui_settings(void) {
+    PW_UISettings* u = (PW_UISettings*)calloc(1, sizeof(PW_UISettings));
+    if (u) { u->lpVtbl = &g_pw_ui_vtbl; u->ref = 1; }
+    return u;
+}
+
+/* --- 1B. Windows.Foundation.Metadata.ApiInformation --- */
+typedef struct PW_ApiInfo PW_ApiInfo;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_ApiInfo*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_ApiInfo*);
+    ULONG(WINAPI* Release)(PW_ApiInfo*);
+    HRESULT(WINAPI* GetIids)(PW_ApiInfo*, ULONG*, void**);
+    HRESULT(WINAPI* GetRuntimeClassName)(PW_ApiInfo*, PW_HSTRING*);
+    HRESULT(WINAPI* GetTrustLevel)(PW_ApiInfo*, int*);
+    HRESULT(WINAPI* IsTypePresent)(PW_ApiInfo*, PW_HSTRING, BOOLEAN*);
+    HRESULT(WINAPI* IsMethodPresent)(PW_ApiInfo*, PW_HSTRING, PW_HSTRING, BOOLEAN*);
+    HRESULT(WINAPI* IsMethodPresentWithArity)(PW_ApiInfo*, PW_HSTRING, PW_HSTRING, UINT32, BOOLEAN*);
+    HRESULT(WINAPI* IsEventPresent)(PW_ApiInfo*, PW_HSTRING, PW_HSTRING, BOOLEAN*);
+    HRESULT(WINAPI* IsPropertyPresent)(PW_ApiInfo*, PW_HSTRING, PW_HSTRING, BOOLEAN*);
+    HRESULT(WINAPI* IsReadOnlyPropertyPresent)(PW_ApiInfo*, PW_HSTRING, PW_HSTRING, BOOLEAN*);
+    HRESULT(WINAPI* IsWriteablePropertyPresent)(PW_ApiInfo*, PW_HSTRING, PW_HSTRING, BOOLEAN*);
+    HRESULT(WINAPI* IsEnumNamedValuePresent)(PW_ApiInfo*, PW_HSTRING, PW_HSTRING, BOOLEAN*);
+    HRESULT(WINAPI* IsApiContractPresentByMajor)(PW_ApiInfo*, PW_HSTRING, UINT16, BOOLEAN*);
+    HRESULT(WINAPI* IsApiContractPresentByMajorAndMinor)(PW_ApiInfo*, PW_HSTRING, UINT16, UINT16, BOOLEAN*);
+} PW_ApiInfoVtbl;
+
+struct PW_ApiInfo {
+    const PW_ApiInfoVtbl* lpVtbl;
+    LONG ref;
+};
+
+static int pw_is_known_winrt_class(const WCHAR* cls) {
+    if (!cls) return 0;
+    return wcscmp(cls, L"Windows.UI.ViewManagement.UISettings") == 0 ||
+           wcscmp(cls, L"Windows.Foundation.Metadata.ApiInformation") == 0 ||
+           wcscmp(cls, L"Windows.Networking.Connectivity.NetworkInformation") == 0 ||
+           wcscmp(cls, L"Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager") == 0 ||
+           wcscmp(cls, L"Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings") == 0 ||
+           wcscmp(cls, L"Windows.System.Profile.EducationSettings") == 0 ||
+           wcscmp(cls, L"Windows.System.Diagnostics.Telemetry.PlatformTelemetryClient") == 0 ||
+           wcscmp(cls, L"Windows.ApplicationModel.Package") == 0 ||
+           wcscmp(cls, L"Windows.Storage.ApplicationData") == 0 ||
+           wcscmp(cls, L"Windows.System.Launcher") == 0;
+}
+
+static ULONG WINAPI pw_ai_AddRef(PW_ApiInfo* s) { return (ULONG)InterlockedIncrement(&s->ref); }
+static ULONG WINAPI pw_ai_Release(PW_ApiInfo* s) {
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) free(s);
+    return r;
+}
+static HRESULT WINAPI pw_ai_QueryInterface(PW_ApiInfo* s, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) ||
+        pw_guid_eq(riid, &kPW_IID_IInspectable) ||
+        pw_guid_eq(riid, &kPW_IID_IAgileObject) ||
+        pw_guid_eq(riid, &kPW_IID_IApiInformationStatics)) {
+        *ppv = s;
+        pw_ai_AddRef(s);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI pw_ai_GetIids(PW_ApiInfo* s, ULONG* c, void** iids) {
+    (void)s; if (c) *c = 0; if (iids) *iids = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_ai_GetRuntimeClassName(PW_ApiInfo* s, PW_HSTRING* name) {
+    (void)s; if (name) *name = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_ai_GetTrustLevel(PW_ApiInfo* s, int* lvl) {
+    (void)s; if (lvl) *lvl = 0; return S_OK;
+}
+static HRESULT WINAPI pw_ai_IsTypePresent(PW_ApiInfo* s, PW_HSTRING type_name, BOOLEAN* out) {
+    (void)s;
+    if (!out) return E_POINTER;
+    record_hit(0);
+    const WCHAR* w = pw_hstring_str(type_name);
+    *out = pw_is_known_winrt_class(w) ? TRUE : FALSE;
+    return S_OK;
+}
+static HRESULT WINAPI pw_ai_IsMethodPresent(PW_ApiInfo* s, PW_HSTRING t, PW_HSTRING m, BOOLEAN* out) {
+    (void)s; (void)m;
+    if (!out) return E_POINTER;
+    record_hit(0);
+    *out = pw_is_known_winrt_class(pw_hstring_str(t)) ? TRUE : FALSE;
+    return S_OK;
+}
+static HRESULT WINAPI pw_ai_IsMethodPresentArity(PW_ApiInfo* s, PW_HSTRING t, PW_HSTRING m, UINT32 a, BOOLEAN* out) {
+    (void)a; return pw_ai_IsMethodPresent(s, t, m, out);
+}
+static HRESULT WINAPI pw_ai_IsMemberFalse(PW_ApiInfo* s, PW_HSTRING t, PW_HSTRING m, BOOLEAN* out) {
+    (void)s; (void)t; (void)m;
+    if (!out) return E_POINTER;
+    record_hit(0);
+    *out = FALSE;
+    return S_OK;
+}
+static HRESULT WINAPI pw_ai_IsApiContractMajor(PW_ApiInfo* s, PW_HSTRING contract, UINT16 major, BOOLEAN* out) {
+    (void)s;
+    if (!out) return E_POINTER;
+    record_hit(0);
+    const WCHAR* w = pw_hstring_str(contract);
+    if (w && wcscmp(w, L"Windows.Foundation.UniversalApiContract") == 0 && major <= 10)
+        *out = TRUE;
+    else
+        *out = FALSE;
+    return S_OK;
+}
+static HRESULT WINAPI pw_ai_IsApiContractMajorMinor(PW_ApiInfo* s, PW_HSTRING contract, UINT16 major, UINT16 minor, BOOLEAN* out) {
+    (void)minor; return pw_ai_IsApiContractMajor(s, contract, major, out);
+}
+static const PW_ApiInfoVtbl g_pw_ai_vtbl = {
+    pw_ai_QueryInterface, pw_ai_AddRef, pw_ai_Release,
+    pw_ai_GetIids, pw_ai_GetRuntimeClassName, pw_ai_GetTrustLevel,
+    pw_ai_IsTypePresent, pw_ai_IsMethodPresent, pw_ai_IsMethodPresentArity,
+    pw_ai_IsMemberFalse, pw_ai_IsMemberFalse, pw_ai_IsMemberFalse,
+    pw_ai_IsMemberFalse, pw_ai_IsMemberFalse,
+    pw_ai_IsApiContractMajor, pw_ai_IsApiContractMajorMinor
+};
+
+/* --- 1C. Windows.Networking.Connectivity.NetworkInformation + IConnectionProfile --- */
+typedef struct PW_ConnProfile PW_ConnProfile;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_ConnProfile*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_ConnProfile*);
+    ULONG(WINAPI* Release)(PW_ConnProfile*);
+    HRESULT(WINAPI* GetIids)(PW_ConnProfile*, ULONG*, void**);
+    HRESULT(WINAPI* GetRuntimeClassName)(PW_ConnProfile*, PW_HSTRING*);
+    HRESULT(WINAPI* GetTrustLevel)(PW_ConnProfile*, int*);
+    HRESULT(WINAPI* get_ProfileName)(PW_ConnProfile*, PW_HSTRING*);
+    HRESULT(WINAPI* GetNetworkConnectivityLevel)(PW_ConnProfile*, int*);
+} PW_ConnProfileVtbl;
+struct PW_ConnProfile { const PW_ConnProfileVtbl* lpVtbl; LONG ref; };
+
+static ULONG WINAPI pw_cp_AddRef(PW_ConnProfile* s) { return (ULONG)InterlockedIncrement(&s->ref); }
+static ULONG WINAPI pw_cp_Release(PW_ConnProfile* s) {
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) free(s);
+    return r;
+}
+static HRESULT WINAPI pw_cp_QueryInterface(PW_ConnProfile* s, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) ||
+        pw_guid_eq(riid, &kPW_IID_IInspectable) ||
+        pw_guid_eq(riid, &kPW_IID_IAgileObject) ||
+        pw_guid_eq(riid, &kPW_IID_IConnectionProfile)) {
+        *ppv = s; pw_cp_AddRef(s); return S_OK;
+    }
+    *ppv = NULL; return E_NOINTERFACE;
+}
+static HRESULT WINAPI pw_cp_GetIids(PW_ConnProfile* s, ULONG* c, void** iids) {
+    (void)s; if (c) *c = 0; if (iids) *iids = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_cp_GetRuntimeClassName(PW_ConnProfile* s, PW_HSTRING* n) {
+    (void)s; if (n) *n = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_cp_GetTrustLevel(PW_ConnProfile* s, int* l) {
+    (void)s; if (l) *l = 0; return S_OK;
+}
+static HRESULT WINAPI pw_cp_get_ProfileName(PW_ConnProfile* s, PW_HSTRING* out) {
+    (void)s;
+    if (!out) return E_POINTER;
+    *out = NULL;
+    if (g_real_WindowsCreateString)
+        return g_real_WindowsCreateString(L"PlugWine Ethernet", 17, out);
+    return S_OK;
+}
+static HRESULT WINAPI pw_cp_GetConnectivityLevel(PW_ConnProfile* s, int* out) {
+    (void)s;
+    if (!out) return E_POINTER;
+    *out = 3; /* NetworkConnectivityLevel_InternetAccess */
+    return S_OK;
+}
+static const PW_ConnProfileVtbl g_pw_cp_vtbl = {
+    pw_cp_QueryInterface, pw_cp_AddRef, pw_cp_Release,
+    pw_cp_GetIids, pw_cp_GetRuntimeClassName, pw_cp_GetTrustLevel,
+    pw_cp_get_ProfileName, pw_cp_GetConnectivityLevel
+};
+
+typedef struct PW_NetInfo PW_NetInfo;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_NetInfo*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_NetInfo*);
+    ULONG(WINAPI* Release)(PW_NetInfo*);
+    HRESULT(WINAPI* GetIids)(PW_NetInfo*, ULONG*, void**);
+    HRESULT(WINAPI* GetRuntimeClassName)(PW_NetInfo*, PW_HSTRING*);
+    HRESULT(WINAPI* GetTrustLevel)(PW_NetInfo*, int*);
+    HRESULT(WINAPI* GetConnectionProfiles)(PW_NetInfo*, void**);
+    HRESULT(WINAPI* GetInternetConnectionProfile)(PW_NetInfo*, PW_ConnProfile**);
+    HRESULT(WINAPI* GetLanIdentifiers)(PW_NetInfo*, void**);
+    HRESULT(WINAPI* GetHostNames)(PW_NetInfo*, void**);
+    HRESULT(WINAPI* GetProxyConfigurationAsync)(PW_NetInfo*, void*, void**);
+    HRESULT(WINAPI* GetSortedEndpointPairs)(PW_NetInfo*, void*, int, void**);
+    HRESULT(WINAPI* add_NetworkStatusChanged)(PW_NetInfo*, void*, int64_t*);
+    HRESULT(WINAPI* remove_NetworkStatusChanged)(PW_NetInfo*, int64_t);
+} PW_NetInfoVtbl;
+struct PW_NetInfo { const PW_NetInfoVtbl* lpVtbl; LONG ref; };
+
+static ULONG WINAPI pw_ni_AddRef(PW_NetInfo* s) { return (ULONG)InterlockedIncrement(&s->ref); }
+static ULONG WINAPI pw_ni_Release(PW_NetInfo* s) {
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) free(s);
+    return r;
+}
+static HRESULT WINAPI pw_ni_QueryInterface(PW_NetInfo* s, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) ||
+        pw_guid_eq(riid, &kPW_IID_IInspectable) ||
+        pw_guid_eq(riid, &kPW_IID_IAgileObject) ||
+        pw_guid_eq(riid, &kPW_IID_INetworkInformationStatics)) {
+        *ppv = s; pw_ni_AddRef(s); return S_OK;
+    }
+    *ppv = NULL; return E_NOINTERFACE;
+}
+static HRESULT WINAPI pw_ni_GetIids(PW_NetInfo* s, ULONG* c, void** iids) {
+    (void)s; if (c) *c = 0; if (iids) *iids = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_ni_GetRuntimeClassName(PW_NetInfo* s, PW_HSTRING* n) {
+    (void)s; if (n) *n = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_ni_GetTrustLevel(PW_NetInfo* s, int* l) {
+    (void)s; if (l) *l = 0; return S_OK;
+}
+static HRESULT WINAPI pw_ni_NotImpl1(PW_NetInfo* s, void** out) {
+    (void)s; if (out) *out = NULL; return E_NOTIMPL;
+}
+static HRESULT WINAPI pw_ni_GetInternetConnectionProfile(PW_NetInfo* s, PW_ConnProfile** out) {
+    (void)s;
+    if (!out) return E_POINTER;
+    record_hit(0);
+    PW_ConnProfile* cp = (PW_ConnProfile*)calloc(1, sizeof(PW_ConnProfile));
+    if (!cp) return E_OUTOFMEMORY;
+    cp->lpVtbl = &g_pw_cp_vtbl;
+    cp->ref = 1;
+    *out = cp;
+    return S_OK;
+}
+static HRESULT WINAPI pw_ni_ProxyAsync(PW_NetInfo* s, void* uri, void** out) {
+    (void)s; (void)uri; if (out) *out = NULL; return E_NOTIMPL;
+}
+static HRESULT WINAPI pw_ni_SortedPairs(PW_NetInfo* s, void* pairs, int opts, void** out) {
+    (void)s; (void)pairs; (void)opts; if (out) *out = NULL; return E_NOTIMPL;
+}
+static HRESULT WINAPI pw_ni_AddChanged(PW_NetInfo* s, void* h, int64_t* tok) {
+    (void)s; (void)h; if (tok) *tok = 1; return S_OK;
+}
+static HRESULT WINAPI pw_ni_RemoveChanged(PW_NetInfo* s, int64_t tok) {
+    (void)s; (void)tok; return S_OK;
+}
+static const PW_NetInfoVtbl g_pw_ni_vtbl = {
+    pw_ni_QueryInterface, pw_ni_AddRef, pw_ni_Release,
+    pw_ni_GetIids, pw_ni_GetRuntimeClassName, pw_ni_GetTrustLevel,
+    pw_ni_NotImpl1, pw_ni_GetInternetConnectionProfile, pw_ni_NotImpl1,
+    pw_ni_NotImpl1, pw_ni_ProxyAsync, pw_ni_SortedPairs,
+    pw_ni_AddChanged, pw_ni_RemoveChanged
+};
+
+/* --- 1D. Generic IActivationFactory / safe IInspectable stub for telemetry/WAM/MSIX --- */
+typedef struct PW_WinrtFactory PW_WinrtFactory;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_WinrtFactory*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_WinrtFactory*);
+    ULONG(WINAPI* Release)(PW_WinrtFactory*);
+    HRESULT(WINAPI* GetIids)(PW_WinrtFactory*, ULONG*, void**);
+    HRESULT(WINAPI* GetRuntimeClassName)(PW_WinrtFactory*, PW_HSTRING*);
+    HRESULT(WINAPI* GetTrustLevel)(PW_WinrtFactory*, int*);
+    HRESULT(WINAPI* ActivateInstance)(PW_WinrtFactory*, void**);
+    /* Safe padding methods (slots 7..15) so statics calls return clean E_NOTIMPL instead of crashing */
+    HRESULT(WINAPI* Slot7)(PW_WinrtFactory*, void*, void*, void*);
+    HRESULT(WINAPI* Slot8)(PW_WinrtFactory*, void*, void*, void*);
+    HRESULT(WINAPI* Slot9)(PW_WinrtFactory*, void*, void*, void*);
+    HRESULT(WINAPI* Slot10)(PW_WinrtFactory*, void*, void*, void*);
+    HRESULT(WINAPI* Slot11)(PW_WinrtFactory*, void*, void*, void*);
+    HRESULT(WINAPI* Slot12)(PW_WinrtFactory*, void*, void*, void*);
+} PW_WinrtFactoryVtbl;
+
+struct PW_WinrtFactory {
+    const PW_WinrtFactoryVtbl* lpVtbl;
+    LONG ref;
+    int kind; /* 1=UISettings factory, 2=generic safe statics/factory */
+    PW_GUID accepted_iid;
+    WCHAR cls_name[128];
+};
+
+static ULONG WINAPI pw_wf_AddRef(PW_WinrtFactory* s) { return (ULONG)InterlockedIncrement(&s->ref); }
+static ULONG WINAPI pw_wf_Release(PW_WinrtFactory* s) {
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) free(s);
+    return r;
+}
+static HRESULT WINAPI pw_wf_QueryInterface(PW_WinrtFactory* s, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) ||
+        pw_guid_eq(riid, &kPW_IID_IInspectable) ||
+        pw_guid_eq(riid, &kPW_IID_IAgileObject) ||
+        pw_guid_eq(riid, &kPW_IID_IActivationFactory) ||
+        pw_guid_eq(riid, &s->accepted_iid)) {
+        *ppv = s; pw_wf_AddRef(s); return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI pw_wf_GetIids(PW_WinrtFactory* s, ULONG* c, void** iids) {
+    (void)s; if (c) *c = 0; if (iids) *iids = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_wf_GetRuntimeClassName(PW_WinrtFactory* s, PW_HSTRING* n) {
+    if (!n) return E_POINTER;
+    *n = NULL;
+    if (g_real_WindowsCreateString && s->cls_name[0])
+        return g_real_WindowsCreateString(s->cls_name, (UINT32)wcslen(s->cls_name), n);
+    return S_OK;
+}
+static HRESULT WINAPI pw_wf_GetTrustLevel(PW_WinrtFactory* s, int* l) {
+    (void)s; if (l) *l = 0; return S_OK;
+}
+static HRESULT WINAPI pw_wf_ActivateInstance(PW_WinrtFactory* s, void** out) {
+    if (!out) return E_POINTER;
+    if (s->kind == 1) {
+        PW_UISettings* u = pw_create_ui_settings();
+        if (!u) return E_OUTOFMEMORY;
+        *out = u;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOTIMPL;
+}
+static HRESULT WINAPI pw_wf_SlotStub(PW_WinrtFactory* s, void* a, void* b, void* c) {
+    (void)s; (void)a; (void)b; (void)c;
+    return E_NOTIMPL;
+}
+static const PW_WinrtFactoryVtbl g_pw_wf_vtbl = {
+    pw_wf_QueryInterface, pw_wf_AddRef, pw_wf_Release,
+    pw_wf_GetIids, pw_wf_GetRuntimeClassName, pw_wf_GetTrustLevel,
+    pw_wf_ActivateInstance,
+    pw_wf_SlotStub, pw_wf_SlotStub, pw_wf_SlotStub,
+    pw_wf_SlotStub, pw_wf_SlotStub, pw_wf_SlotStub
+};
+
+static HRESULT WINAPI hook_RoGetActivationFactory(PW_HSTRING activatableClassId,
+                                                  const void* iid,
+                                                  void** factory) {
+    if (!factory) return E_POINTER;
+    HRESULT hr = g_real_RoGetActivationFactory
+                     ? g_real_RoGetActivationFactory(activatableClassId, iid, factory)
+                     : (HRESULT)0x80040154L; /* REGDB_E_CLASSNOTREG */
+    if (SUCCEEDED(hr) || !(g_subsys_mask & PW_SUBSYS_WINRT)) return hr;
+
+    const WCHAR* cls = pw_hstring_str(activatableClassId);
+    if (!cls || !pw_is_known_winrt_class(cls)) return hr;
+
+    record_hit(0);
+    if (wcscmp(cls, L"Windows.Foundation.Metadata.ApiInformation") == 0) {
+        PW_ApiInfo* obj = (PW_ApiInfo*)calloc(1, sizeof(PW_ApiInfo));
+        if (!obj) return E_OUTOFMEMORY;
+        obj->lpVtbl = &g_pw_ai_vtbl;
+        obj->ref = 1;
+        HRESULT qhr = pw_ai_QueryInterface(obj, iid, factory);
+        pw_ai_Release(obj);
+        return qhr;
+    }
+    if (wcscmp(cls, L"Windows.Networking.Connectivity.NetworkInformation") == 0) {
+        PW_NetInfo* obj = (PW_NetInfo*)calloc(1, sizeof(PW_NetInfo));
+        if (!obj) return E_OUTOFMEMORY;
+        obj->lpVtbl = &g_pw_ni_vtbl;
+        obj->ref = 1;
+        HRESULT qhr = pw_ni_QueryInterface(obj, iid, factory);
+        pw_ni_Release(obj);
+        return qhr;
+    }
+    if (wcscmp(cls, L"Windows.UI.ViewManagement.UISettings") == 0) {
+        PW_WinrtFactory* f = (PW_WinrtFactory*)calloc(1, sizeof(PW_WinrtFactory));
+        if (!f) return E_OUTOFMEMORY;
+        f->lpVtbl = &g_pw_wf_vtbl;
+        f->ref = 1;
+        f->kind = 1;
+        if (iid) memcpy(&f->accepted_iid, iid, sizeof(PW_GUID));
+        wcsncpy(f->cls_name, cls, 127);
+        HRESULT qhr = pw_wf_QueryInterface(f, iid, factory);
+        pw_wf_Release(f);
+        return qhr;
+    }
+    /* For WebAuthenticationCoreManager, PlatformDiagnosticsAndUsageDataSettings,
+     * EducationSettings, PlatformTelemetryClient, Package, ApplicationData, Launcher:
+     * return a clean ref-counted IActivationFactory/IInspectable stub so Chromium
+     * Edge WebView2 and Win32/MSIX apps don't loop or crash on REGDB_E_CLASSNOTREG. */
+    PW_WinrtFactory* f = (PW_WinrtFactory*)calloc(1, sizeof(PW_WinrtFactory));
+    if (!f) return E_OUTOFMEMORY;
+    f->lpVtbl = &g_pw_wf_vtbl;
+    f->ref = 1;
+    f->kind = 2;
+    if (iid) memcpy(&f->accepted_iid, iid, sizeof(PW_GUID));
+    wcsncpy(f->cls_name, cls, 127);
+    HRESULT qhr = pw_wf_QueryInterface(f, iid, factory);
+    pw_wf_Release(f);
+    return qhr;
+}
+
+static HRESULT WINAPI hook_RoActivateInstance(PW_HSTRING activatableClassId,
+                                              void** instance) {
+    if (!instance) return E_POINTER;
+    HRESULT hr = g_real_RoActivateInstance
+                     ? g_real_RoActivateInstance(activatableClassId, instance)
+                     : (HRESULT)0x80040154L;
+    if (SUCCEEDED(hr) || !(g_subsys_mask & PW_SUBSYS_WINRT)) return hr;
+
+    const WCHAR* cls = pw_hstring_str(activatableClassId);
+    if (!cls) return hr;
+    if (wcscmp(cls, L"Windows.UI.ViewManagement.UISettings") == 0) {
+        record_hit(0);
+        PW_UISettings* u = pw_create_ui_settings();
+        if (!u) return E_OUTOFMEMORY;
+        *instance = u;
+        return S_OK;
+    }
+    return hr;
+}
+
+/* ===========================================================================
+ * SUBSYSTEM 2: Modern Shell, Full IFileOperation, DPI & AppUserModelID
+ * =========================================================================== */
+typedef struct PW_IShellItem PW_IShellItem;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_IShellItem*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_IShellItem*);
+    ULONG(WINAPI* Release)(PW_IShellItem*);
+    HRESULT(WINAPI* BindToHandler)(PW_IShellItem*, void*, const void*, const void*, void**);
+    HRESULT(WINAPI* GetParent)(PW_IShellItem*, PW_IShellItem**);
+    HRESULT(WINAPI* GetDisplayName)(PW_IShellItem*, DWORD, LPWSTR*);
+} PW_IShellItemVtbl;
+struct PW_IShellItem { const PW_IShellItemVtbl* lpVtbl; };
+
+/* Minimal IShellItemArray vtable (QI, AddRef, Release, BindToHandler,
+ * GetPropertyStore, GetPropertyDescriptionList, GetAttributes, GetCount, GetItemAt) */
+typedef struct PW_IShellItemArray PW_IShellItemArray;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_IShellItemArray*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_IShellItemArray*);
+    ULONG(WINAPI* Release)(PW_IShellItemArray*);
+    HRESULT(WINAPI* BindToHandler)(PW_IShellItemArray*, void*, const void*, const void*, void**);
+    HRESULT(WINAPI* GetPropertyStore)(PW_IShellItemArray*, DWORD, const void*, void**);
+    HRESULT(WINAPI* GetPropertyDescriptionList)(PW_IShellItemArray*, const void*, const void*, void**);
+    HRESULT(WINAPI* GetAttributes)(PW_IShellItemArray*, int, DWORD, DWORD*);
+    HRESULT(WINAPI* GetCount)(PW_IShellItemArray*, DWORD*);
+    HRESULT(WINAPI* GetItemAt)(PW_IShellItemArray*, DWORD, PW_IShellItem**);
+} PW_IShellItemArrayVtbl;
+struct PW_IShellItemArray { const PW_IShellItemArrayVtbl* lpVtbl; };
+
+#define PW_SIGDN_FILESYSPATH 0x80058000u
+
+typedef struct PW_FileOp PW_FileOp;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_FileOp*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_FileOp*);
+    ULONG(WINAPI* Release)(PW_FileOp*);
+    HRESULT(WINAPI* Advise)(PW_FileOp*, void*, DWORD*);
+    HRESULT(WINAPI* Unadvise)(PW_FileOp*, DWORD);
+    HRESULT(WINAPI* SetOperationFlags)(PW_FileOp*, DWORD);
+    HRESULT(WINAPI* SetProgressMessage)(PW_FileOp*, LPCWSTR);
+    HRESULT(WINAPI* SetProgressDialog)(PW_FileOp*, void*);
+    HRESULT(WINAPI* SetProperties)(PW_FileOp*, void*);
+    HRESULT(WINAPI* SetOwnerWindow)(PW_FileOp*, HWND);
+    HRESULT(WINAPI* ApplyPropertiesToItem)(PW_FileOp*, PW_IShellItem*);
+    HRESULT(WINAPI* ApplyPropertiesToItems)(PW_FileOp*, void*);
+    HRESULT(WINAPI* RenameItem)(PW_FileOp*, PW_IShellItem*, LPCWSTR, void*);
+    HRESULT(WINAPI* RenameItems)(PW_FileOp*, void*, LPCWSTR);
+    HRESULT(WINAPI* MoveItem)(PW_FileOp*, PW_IShellItem*, PW_IShellItem*, LPCWSTR, void*);
+    HRESULT(WINAPI* MoveItems)(PW_FileOp*, void*, PW_IShellItem*);
+    HRESULT(WINAPI* CopyItem)(PW_FileOp*, PW_IShellItem*, PW_IShellItem*, LPCWSTR, void*);
+    HRESULT(WINAPI* CopyItems)(PW_FileOp*, void*, PW_IShellItem*);
+    HRESULT(WINAPI* DeleteItem)(PW_FileOp*, PW_IShellItem*, void*);
+    HRESULT(WINAPI* DeleteItems)(PW_FileOp*, void*);
+    HRESULT(WINAPI* NewItem)(PW_FileOp*, PW_IShellItem*, DWORD, LPCWSTR, LPCWSTR, void*);
+    HRESULT(WINAPI* PerformOperations)(PW_FileOp*);
+    HRESULT(WINAPI* GetAnyOperationsAborted)(PW_FileOp*, BOOL*);
+} PW_FileOpVtbl;
+
+typedef struct {
+    int kind; /* 1=copy, 2=move, 3=delete, 4=rename, 5=new */
+    DWORD file_attr;
+    WCHAR src[MAX_PATH * 2];
+    WCHAR dst_dir[MAX_PATH * 2];
+    WCHAR new_name[MAX_PATH];
+} PW_PendingFileOp;
+
+#define PW_MAX_FILEOPS 128
+
+struct PW_FileOp {
+    const PW_FileOpVtbl* lpVtbl;
+    LONG ref;
+    DWORD flags;
+    PW_PendingFileOp ops[PW_MAX_FILEOPS];
+    int op_count;
+};
+
+static void pw_copy_recursive(const WCHAR* src, const WCHAR* dst) {
+    DWORD attr = GetFileAttributesW(src);
+    if (attr == INVALID_FILE_ATTRIBUTES) return;
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        CreateDirectoryW(dst, NULL);
+        WCHAR pattern[MAX_PATH * 2];
+        _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls\\*", src);
+        pattern[MAX_PATH * 2 - 1] = 0;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(pattern, &fd);
+        if (h == INVALID_HANDLE_VALUE) return;
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
+                continue;
+            WCHAR s2[MAX_PATH * 2], d2[MAX_PATH * 2];
+            _snwprintf(s2, MAX_PATH * 2 - 1, L"%ls\\%ls", src, fd.cFileName);
+            _snwprintf(d2, MAX_PATH * 2 - 1, L"%ls\\%ls", dst, fd.cFileName);
+            s2[MAX_PATH * 2 - 1] = 0;
+            d2[MAX_PATH * 2 - 1] = 0;
+            pw_copy_recursive(s2, d2);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    } else {
+        CopyFileW(src, dst, FALSE);
+    }
+}
+
+static void pw_delete_recursive(const WCHAR* path) {
+    DWORD attr = GetFileAttributesW(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) return;
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        WCHAR pattern[MAX_PATH * 2];
+        _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls\\*", path);
+        pattern[MAX_PATH * 2 - 1] = 0;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(pattern, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
+                    continue;
+                WCHAR child[MAX_PATH * 2];
+                _snwprintf(child, MAX_PATH * 2 - 1, L"%ls\\%ls", path, fd.cFileName);
+                child[MAX_PATH * 2 - 1] = 0;
+                pw_delete_recursive(child);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        RemoveDirectoryW(path);
+    } else {
+        DeleteFileW(path);
+    }
+}
+
+static const WCHAR* pw_base_name(const WCHAR* p) {
+    const WCHAR* s1 = wcsrchr(p, L'\\');
+    const WCHAR* s2 = wcsrchr(p, L'/');
+    const WCHAR* s = (s1 > s2) ? s1 : s2;
+    return s ? s + 1 : p;
+}
+
+static void pw_parent_dir(const WCHAR* p, WCHAR* out, size_t cap) {
+    const WCHAR* s1 = wcsrchr(p, L'\\');
+    const WCHAR* s2 = wcsrchr(p, L'/');
+    const WCHAR* s = (s1 > s2) ? s1 : s2;
+    if (!s || s == p) { out[0] = 0; return; }
+    size_t n = (size_t)(s - p);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, p, n * sizeof(WCHAR));
+    out[n] = 0;
+}
+
+static void pw_join_path(WCHAR* dst, size_t cap, const WCHAR* dir, const WCHAR* name) {
+    size_t len = wcslen(dir);
+    if (len > 0 && (dir[len - 1] == L'\\' || dir[len - 1] == L'/'))
+        _snwprintf(dst, cap - 1, L"%ls%ls", dir, name);
+    else if (len > 0)
+        _snwprintf(dst, cap - 1, L"%ls\\%ls", dir, name);
+    else
+        _snwprintf(dst, cap - 1, L"%ls", name);
+    dst[cap - 1] = 0;
+}
+
+static ULONG WINAPI pw_fo_AddRef(PW_FileOp* self) {
+    return (ULONG)InterlockedIncrement(&self->ref);
+}
+static ULONG WINAPI pw_fo_Release(PW_FileOp* self) {
+    ULONG r = (ULONG)InterlockedDecrement(&self->ref);
+    if (r == 0) free(self);
+    return r;
+}
+static HRESULT WINAPI pw_fo_QueryInterface(PW_FileOp* self, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) || pw_guid_eq(riid, &kPW_IID_IFileOperation)) {
+        *ppv = self;
+        pw_fo_AddRef(self);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI pw_fo_Advise(PW_FileOp* self, void* sink, DWORD* cookie) {
+    (void)self; (void)sink;
+    if (cookie) *cookie = 1;
+    return S_OK;
+}
+static HRESULT WINAPI pw_fo_Unadvise(PW_FileOp* self, DWORD cookie) {
+    (void)self; (void)cookie; return S_OK;
+}
+static HRESULT WINAPI pw_fo_SetOperationFlags(PW_FileOp* self, DWORD flags) {
+    self->flags = flags; return S_OK;
+}
+static HRESULT WINAPI pw_fo_SetProgressMessage(PW_FileOp* self, LPCWSTR msg) {
+    (void)self; (void)msg; return S_OK;
+}
+static HRESULT WINAPI pw_fo_SetProgressDialog(PW_FileOp* self, void* dlg) {
+    (void)self; (void)dlg; return S_OK;
+}
+static HRESULT WINAPI pw_fo_SetProperties(PW_FileOp* self, void* arr) {
+    (void)self; (void)arr; return S_OK;
+}
+static HRESULT WINAPI pw_fo_SetOwnerWindow(PW_FileOp* self, HWND hwnd) {
+    (void)self; (void)hwnd; return S_OK;
+}
+static HRESULT WINAPI pw_fo_ApplyPropertiesToItem(PW_FileOp* self, PW_IShellItem* item) {
+    (void)self; (void)item; return S_OK;
+}
+static HRESULT WINAPI pw_fo_ApplyPropertiesToItems(PW_FileOp* self, void* items) {
+    (void)self; (void)items; return S_OK;
+}
+
+static HRESULT pw_fo_queue(PW_FileOp* self, int kind, PW_IShellItem* item,
+                           PW_IShellItem* folder, LPCWSTR name, DWORD attr) {
+    if (self->op_count >= PW_MAX_FILEOPS) return S_OK;
+    LPWSTR s = NULL, d = NULL;
+    HRESULT hs = item ? item->lpVtbl->GetDisplayName(item, PW_SIGDN_FILESYSPATH, &s) : S_OK;
+    HRESULT hd = folder ? folder->lpVtbl->GetDisplayName(folder, PW_SIGDN_FILESYSPATH, &d) : S_OK;
+    int valid = 0;
+    if (kind == 5) {
+        valid = SUCCEEDED(hd) && d && name && name[0];
+    } else if (kind == 3 || kind == 4) {
+        valid = SUCCEEDED(hs) && s && (kind == 3 || (name && name[0]));
+    } else {
+        valid = SUCCEEDED(hs) && s && SUCCEEDED(hd) && d;
+    }
+    if (valid) {
+        PW_PendingFileOp* op = &self->ops[self->op_count++];
+        op->kind = kind;
+        op->file_attr = attr;
+        if (s) { wcsncpy(op->src, s, MAX_PATH * 2 - 1); op->src[MAX_PATH * 2 - 1] = 0; }
+        else op->src[0] = 0;
+        if (d) { wcsncpy(op->dst_dir, d, MAX_PATH * 2 - 1); op->dst_dir[MAX_PATH * 2 - 1] = 0; }
+        else op->dst_dir[0] = 0;
+        if (name) { wcsncpy(op->new_name, name, MAX_PATH - 1); op->new_name[MAX_PATH - 1] = 0; }
+        else op->new_name[0] = 0;
+    }
+    if (s && g_real_CoTaskMemFree) g_real_CoTaskMemFree(s);
+    if (d && g_real_CoTaskMemFree) g_real_CoTaskMemFree(d);
+    return S_OK;
+}
+
+static HRESULT pw_fo_queue_items(PW_FileOp* self, int kind, void* punk,
+                                 PW_IShellItem* folder, LPCWSTR name) {
+    if (!punk) return E_INVALIDARG;
+    PW_IShellItem* unk = (PW_IShellItem*)punk;
+    PW_IShellItemArray* arr = NULL;
+    if (SUCCEEDED(unk->lpVtbl->QueryInterface(unk, &kPW_IID_IShellItemArray, (void**)&arr)) && arr) {
+        DWORD cnt = 0;
+        if (SUCCEEDED(arr->lpVtbl->GetCount(arr, &cnt))) {
+            for (DWORD i = 0; i < cnt; ++i) {
+                PW_IShellItem* it = NULL;
+                if (SUCCEEDED(arr->lpVtbl->GetItemAt(arr, i, &it)) && it) {
+                    pw_fo_queue(self, kind, it, folder, name, 0);
+                    it->lpVtbl->Release(it);
+                }
+            }
+        }
+        arr->lpVtbl->Release(arr);
+        return S_OK;
+    }
+    PW_IShellItem* single = NULL;
+    if (SUCCEEDED(unk->lpVtbl->QueryInterface(unk, &kPW_IID_IShellItem, (void**)&single)) && single) {
+        pw_fo_queue(self, kind, single, folder, name, 0);
+        single->lpVtbl->Release(single);
+        return S_OK;
+    }
+    return S_OK;
+}
+
+static HRESULT WINAPI pw_fo_RenameItem(PW_FileOp* self, PW_IShellItem* item, LPCWSTR name, void* sink) {
+    (void)sink; return pw_fo_queue(self, 4, item, NULL, name, 0);
+}
+static HRESULT WINAPI pw_fo_RenameItems(PW_FileOp* self, void* items, LPCWSTR name) {
+    return pw_fo_queue_items(self, 4, items, NULL, name);
+}
+static HRESULT WINAPI pw_fo_MoveItem(PW_FileOp* self, PW_IShellItem* item, PW_IShellItem* folder, LPCWSTR name, void* sink) {
+    (void)sink; return pw_fo_queue(self, 2, item, folder, name, 0);
+}
+static HRESULT WINAPI pw_fo_MoveItems(PW_FileOp* self, void* items, PW_IShellItem* folder) {
+    return pw_fo_queue_items(self, 2, items, folder, NULL);
+}
+static HRESULT WINAPI pw_fo_CopyItem(PW_FileOp* self, PW_IShellItem* item, PW_IShellItem* folder, LPCWSTR name, void* sink) {
+    (void)sink; return pw_fo_queue(self, 1, item, folder, name, 0);
+}
+static HRESULT WINAPI pw_fo_CopyItems(PW_FileOp* self, void* items, PW_IShellItem* folder) {
+    return pw_fo_queue_items(self, 1, items, folder, NULL);
+}
+static HRESULT WINAPI pw_fo_DeleteItem(PW_FileOp* self, PW_IShellItem* item, void* sink) {
+    (void)sink; return pw_fo_queue(self, 3, item, NULL, NULL, 0);
+}
+static HRESULT WINAPI pw_fo_DeleteItems(PW_FileOp* self, void* items) {
+    return pw_fo_queue_items(self, 3, items, NULL, NULL);
+}
+static HRESULT WINAPI pw_fo_NewItem(PW_FileOp* self, PW_IShellItem* folder, DWORD attr, LPCWSTR name, LPCWSTR tpl, void* sink) {
+    (void)tpl; (void)sink;
+    return pw_fo_queue(self, 5, NULL, folder, name, attr);
+}
+static HRESULT WINAPI pw_fo_PerformOperations(PW_FileOp* self) {
+    record_hit(1);
+    for (int i = 0; i < self->op_count; ++i) {
+        PW_PendingFileOp* op = &self->ops[i];
+        WCHAR dst[MAX_PATH * 2];
+        if (op->kind == 1 || op->kind == 2) {
+            const WCHAR* bn = op->new_name[0] ? op->new_name : pw_base_name(op->src);
+            pw_join_path(dst, MAX_PATH * 2, op->dst_dir, bn);
+            if (op->kind == 1)
+                pw_copy_recursive(op->src, dst);
+            else
+                MoveFileExW(op->src, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+        } else if (op->kind == 3) {
+            pw_delete_recursive(op->src);
+        } else if (op->kind == 4) {
+            WCHAR parent[MAX_PATH * 2];
+            pw_parent_dir(op->src, parent, MAX_PATH * 2);
+            pw_join_path(dst, MAX_PATH * 2, parent, op->new_name);
+            MoveFileExW(op->src, dst, MOVEFILE_REPLACE_EXISTING);
+        } else if (op->kind == 5) {
+            pw_join_path(dst, MAX_PATH * 2, op->dst_dir, op->new_name);
+            if (op->file_attr & FILE_ATTRIBUTE_DIRECTORY) {
+                CreateDirectoryW(dst, NULL);
+            } else {
+                HANDLE f = CreateFileW(dst, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                                       CREATE_ALWAYS, op->file_attr ? op->file_attr : FILE_ATTRIBUTE_NORMAL, NULL);
+                if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+            }
+        }
+    }
+    self->op_count = 0;
+    return S_OK;
+}
+static HRESULT WINAPI pw_fo_GetAnyOperationsAborted(PW_FileOp* self, BOOL* aborted) {
+    (void)self;
+    if (aborted) *aborted = FALSE;
+    return S_OK;
+}
+
+static const PW_FileOpVtbl g_pw_fo_vtbl = {
+    pw_fo_QueryInterface, pw_fo_AddRef, pw_fo_Release,
+    pw_fo_Advise, pw_fo_Unadvise, pw_fo_SetOperationFlags,
+    pw_fo_SetProgressMessage, pw_fo_SetProgressDialog,
+    pw_fo_SetProperties, pw_fo_SetOwnerWindow,
+    pw_fo_ApplyPropertiesToItem, pw_fo_ApplyPropertiesToItems,
+    pw_fo_RenameItem, pw_fo_RenameItems,
+    pw_fo_MoveItem, pw_fo_MoveItems,
+    pw_fo_CopyItem, pw_fo_CopyItems,
+    pw_fo_DeleteItem, pw_fo_DeleteItems,
+    pw_fo_NewItem, pw_fo_PerformOperations,
+    pw_fo_GetAnyOperationsAborted
+};
+
+static HRESULT WINAPI hook_CoCreateInstance(const void* rclsid, void* outer,
+                                            DWORD ctx, const void* riid,
+                                            void** ppv) {
+    if ((g_subsys_mask & PW_SUBSYS_SHELL) && pw_guid_eq(rclsid, &kPW_CLSID_FileOperation)) {
+        record_hit(1);
+        PW_FileOp* obj = (PW_FileOp*)calloc(1, sizeof(PW_FileOp));
+        if (!obj) return E_OUTOFMEMORY;
+        obj->lpVtbl = &g_pw_fo_vtbl;
+        obj->ref = 1;
+        HRESULT hr = pw_fo_QueryInterface(obj, riid, ppv);
+        pw_fo_Release(obj);
+        return hr;
+    }
+    return g_real_CoCreateInstance
+               ? g_real_CoCreateInstance(rclsid, outer, ctx, riid, ppv)
+               : E_FAIL;
+}
+
+/* shcore.dll & shell32.dll DPI / ScaleFactor / AppUserModelID */
+typedef HRESULT(WINAPI* PFN_GetScaleFactorForMonitor)(HMONITOR, int*);
+typedef HRESULT(WINAPI* PFN_GetDpiForMonitor)(HMONITOR, int, UINT*, UINT*);
+typedef HRESULT(WINAPI* PFN_SetProcessDpiAwareness)(int);
+typedef HRESULT(WINAPI* PFN_SetAppUserModelID)(LPCWSTR);
+typedef HRESULT(WINAPI* PFN_GetAppUserModelID)(LPWSTR*);
+
+static PFN_GetScaleFactorForMonitor g_real_GetScaleFactorForMonitor = NULL;
+static PFN_GetDpiForMonitor g_real_GetDpiForMonitor = NULL;
+static PFN_SetProcessDpiAwareness g_real_SetProcessDpiAwareness = NULL;
+static PFN_SetAppUserModelID g_real_SetAppUserModelID = NULL;
+static PFN_GetAppUserModelID g_real_GetAppUserModelID = NULL;
+static WCHAR g_app_user_model_id[256] = {0};
+
+static HRESULT WINAPI hook_GetScaleFactorForMonitor(HMONITOR hmon, int* scale) {
+    if (!scale) return E_POINTER;
+    if ((g_subsys_mask & PW_SUBSYS_SHELL)) {
+        record_hit(1);
+        *scale = 100; /* DEVICE_SCALE_FACTOR SCALE_100_PERCENT */
+        return S_OK;
+    }
+    return g_real_GetScaleFactorForMonitor ? g_real_GetScaleFactorForMonitor(hmon, scale) : S_OK;
+}
+
+static HRESULT WINAPI hook_GetDpiForMonitor(HMONITOR hmon, int dpiType, UINT* dpiX, UINT* dpiY) {
+    if (g_real_GetDpiForMonitor) {
+        HRESULT hr = g_real_GetDpiForMonitor(hmon, dpiType, dpiX, dpiY);
+        if (SUCCEEDED(hr)) return hr;
+    }
+    if (g_subsys_mask & PW_SUBSYS_SHELL) {
+        record_hit(1);
+        if (dpiX) *dpiX = 96;
+        if (dpiY) *dpiY = 96;
+        return S_OK;
+    }
+    return E_FAIL;
+}
+
+static HRESULT WINAPI hook_SetProcessDpiAwareness(int value) {
+    if (g_real_SetProcessDpiAwareness) {
+        HRESULT hr = g_real_SetProcessDpiAwareness(value);
+        if (SUCCEEDED(hr) || hr == E_ACCESSDENIED) return hr;
+    }
+    if (g_subsys_mask & PW_SUBSYS_SHELL) {
+        record_hit(1);
+        return S_OK;
+    }
+    return E_FAIL;
+}
+
+static HRESULT WINAPI hook_SetCurrentProcessExplicitAppUserModelID(LPCWSTR app_id) {
+    if (!app_id) return E_INVALIDARG;
+    if (g_subsys_mask & PW_SUBSYS_SHELL) {
+        record_hit(1);
+        EnterCriticalSection(&g_subsys_lock);
+        wcsncpy(g_app_user_model_id, app_id, 255);
+        g_app_user_model_id[255] = 0;
+        LeaveCriticalSection(&g_subsys_lock);
+        if (g_real_SetAppUserModelID) g_real_SetAppUserModelID(app_id);
+        return S_OK;
+    }
+    return g_real_SetAppUserModelID ? g_real_SetAppUserModelID(app_id) : S_OK;
+}
+
+static HRESULT WINAPI hook_GetCurrentProcessExplicitAppUserModelID(LPWSTR* out_id) {
+    if (!out_id) return E_POINTER;
+    if (g_subsys_mask & PW_SUBSYS_SHELL) {
+        EnterCriticalSection(&g_subsys_lock);
+        int have = g_app_user_model_id[0] != 0;
+        WCHAR copy[256];
+        wcsncpy(copy, g_app_user_model_id, 255);
+        copy[255] = 0;
+        LeaveCriticalSection(&g_subsys_lock);
+        if (have && g_real_CoTaskMemAlloc) {
+            record_hit(1);
+            size_t bytes = (wcslen(copy) + 1) * sizeof(WCHAR);
+            LPWSTR buf = (LPWSTR)g_real_CoTaskMemAlloc(bytes);
+            if (!buf) return E_OUTOFMEMORY;
+            memcpy(buf, copy, bytes);
+            *out_id = buf;
+            return S_OK;
+        }
+    }
+    return g_real_GetAppUserModelID ? g_real_GetAppUserModelID(out_id) : E_FAIL;
+}
+
+/* ===========================================================================
+ * SUBSYSTEM 3: DWM & Modern Windowing / Touch / DPI Awareness (dwmapi, user32)
+ * =========================================================================== */
+typedef HRESULT(WINAPI* PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
+typedef HRESULT(WINAPI* PFN_DwmGetWindowAttribute)(HWND, DWORD, PVOID, DWORD);
+typedef HRESULT(WINAPI* PFN_DwmIsCompositionEnabled)(BOOL*);
+typedef HRESULT(WINAPI* PFN_DwmExtendFrameIntoClientArea)(HWND, const void*);
+typedef BOOL(WINAPI* PFN_RegisterTouchWindow)(HWND, ULONG);
+typedef BOOL(WINAPI* PFN_UnregisterTouchWindow)(HWND);
+typedef BOOL(WINAPI* PFN_SetGestureConfig)(HWND, DWORD, UINT, void*, UINT);
+typedef BOOL(WINAPI* PFN_SetProcessDpiAwarenessContext)(HANDLE);
+typedef HANDLE(WINAPI* PFN_SetThreadDpiAwarenessContext)(HANDLE);
+
+static PFN_DwmSetWindowAttribute g_real_DwmSetWindowAttribute = NULL;
+static PFN_DwmGetWindowAttribute g_real_DwmGetWindowAttribute = NULL;
+static PFN_DwmIsCompositionEnabled g_real_DwmIsCompositionEnabled = NULL;
+static PFN_DwmExtendFrameIntoClientArea g_real_DwmExtendFrameIntoClientArea = NULL;
+static PFN_RegisterTouchWindow g_real_RegisterTouchWindow = NULL;
+static PFN_UnregisterTouchWindow g_real_UnregisterTouchWindow = NULL;
+static PFN_SetGestureConfig g_real_SetGestureConfig = NULL;
+static PFN_SetProcessDpiAwarenessContext g_real_SetProcessDpiAwarenessContext = NULL;
+static PFN_SetThreadDpiAwarenessContext g_real_SetThreadDpiAwarenessContext = NULL;
+
+typedef struct {
+    HWND hwnd;
+    DWORD attr;
+    DWORD val;
+    int used;
+} PW_DwmCacheEntry;
+
+#define PW_DWM_CACHE_SIZE 64
+static PW_DwmCacheEntry g_dwm_cache[PW_DWM_CACHE_SIZE];
+static int g_dwm_cache_next = 0;
+
+static int is_modern_dwm_attr(DWORD attr) {
+    /* Win10/11 dark mode (19, 20), corner pref (33), border/caption/text colors (34-36),
+     * visible caption border thickness (37), Mica/Acrylic backdrop (38). */
+    return attr == 19 || attr == 20 || (attr >= 33 && attr <= 38);
+}
+
+static HRESULT WINAPI hook_DwmSetWindowAttribute(HWND hwnd, DWORD attr, LPCVOID pv, DWORD cb) {
+    if ((g_subsys_mask & PW_SUBSYS_DWM) && is_modern_dwm_attr(attr)) {
+        record_hit(2);
+        if (pv && cb >= sizeof(DWORD)) {
+            DWORD v = *(const DWORD*)pv;
+            EnterCriticalSection(&g_subsys_lock);
+            int slot = -1;
+            for (int i = 0; i < PW_DWM_CACHE_SIZE; ++i) {
+                if (g_dwm_cache[i].used && g_dwm_cache[i].hwnd == hwnd && g_dwm_cache[i].attr == attr) {
+                    slot = i; break;
+                }
+            }
+            if (slot < 0) {
+                slot = g_dwm_cache_next % PW_DWM_CACHE_SIZE;
+                g_dwm_cache_next++;
+            }
+            g_dwm_cache[slot].hwnd = hwnd;
+            g_dwm_cache[slot].attr = attr;
+            g_dwm_cache[slot].val = v;
+            g_dwm_cache[slot].used = 1;
+            LeaveCriticalSection(&g_subsys_lock);
+        }
+        if (g_real_DwmSetWindowAttribute) {
+            HRESULT hr = g_real_DwmSetWindowAttribute(hwnd, attr, pv, cb);
+            if (SUCCEEDED(hr)) return hr;
+        }
+        return S_OK;
+    }
+    return g_real_DwmSetWindowAttribute ? g_real_DwmSetWindowAttribute(hwnd, attr, pv, cb) : S_OK;
+}
+
+static HRESULT WINAPI hook_DwmGetWindowAttribute(HWND hwnd, DWORD attr, PVOID pv, DWORD cb) {
+    if ((g_subsys_mask & PW_SUBSYS_DWM) && is_modern_dwm_attr(attr) && pv && cb >= sizeof(DWORD)) {
+        EnterCriticalSection(&g_subsys_lock);
+        for (int i = 0; i < PW_DWM_CACHE_SIZE; ++i) {
+            if (g_dwm_cache[i].used && g_dwm_cache[i].hwnd == hwnd && g_dwm_cache[i].attr == attr) {
+                *(DWORD*)pv = g_dwm_cache[i].val;
+                LeaveCriticalSection(&g_subsys_lock);
+                record_hit(2);
+                return S_OK;
+            }
+        }
+        LeaveCriticalSection(&g_subsys_lock);
+    }
+    return g_real_DwmGetWindowAttribute ? g_real_DwmGetWindowAttribute(hwnd, attr, pv, cb) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI hook_DwmIsCompositionEnabled(BOOL* pfEnabled) {
+    if (!pfEnabled) return E_POINTER;
+    if (g_subsys_mask & PW_SUBSYS_DWM) {
+        record_hit(2);
+        *pfEnabled = TRUE;
+        return S_OK;
+    }
+    return g_real_DwmIsCompositionEnabled ? g_real_DwmIsCompositionEnabled(pfEnabled) : S_OK;
+}
+
+static HRESULT WINAPI hook_DwmExtendFrameIntoClientArea(HWND hwnd, const void* margins) {
+    if (g_real_DwmExtendFrameIntoClientArea) {
+        HRESULT hr = g_real_DwmExtendFrameIntoClientArea(hwnd, margins);
+        if (SUCCEEDED(hr) || !(g_subsys_mask & PW_SUBSYS_DWM)) return hr;
+    }
+    record_hit(2);
+    return S_OK;
+}
+
+static BOOL WINAPI hook_RegisterTouchWindow(HWND hwnd, ULONG flags) {
+    if (g_subsys_mask & PW_SUBSYS_DWM) { record_hit(2); return TRUE; }
+    return g_real_RegisterTouchWindow ? g_real_RegisterTouchWindow(hwnd, flags) : TRUE;
+}
+static BOOL WINAPI hook_UnregisterTouchWindow(HWND hwnd) {
+    if (g_subsys_mask & PW_SUBSYS_DWM) { record_hit(2); return TRUE; }
+    return g_real_UnregisterTouchWindow ? g_real_UnregisterTouchWindow(hwnd) : TRUE;
+}
+static BOOL WINAPI hook_SetGestureConfig(HWND hwnd, DWORD res, UINT cnt, void* cfg, UINT cb) {
+    if (g_subsys_mask & PW_SUBSYS_DWM) { record_hit(2); return TRUE; }
+    return g_real_SetGestureConfig ? g_real_SetGestureConfig(hwnd, res, cnt, cfg, cb) : TRUE;
+}
+static BOOL WINAPI hook_SetProcessDpiAwarenessContext(HANDLE ctx) {
+    if (g_real_SetProcessDpiAwarenessContext) {
+        if (g_real_SetProcessDpiAwarenessContext(ctx)) return TRUE;
+    }
+    if (g_subsys_mask & PW_SUBSYS_DWM) { record_hit(2); return TRUE; }
+    return FALSE;
+}
+static HANDLE WINAPI hook_SetThreadDpiAwarenessContext(HANDLE ctx) {
+    if (g_real_SetThreadDpiAwarenessContext) {
+        HANDLE prev = g_real_SetThreadDpiAwarenessContext(ctx);
+        if (prev) return prev;
+    }
+    if (g_subsys_mask & PW_SUBSYS_DWM) {
+        record_hit(2);
+        return ctx ? ctx : (HANDLE)(ULONG_PTR)-2; /* DPI_AWARENESS_CONTEXT_SYSTEM_AWARE */
+    }
+    return NULL;
+}
+
+/* ===========================================================================
+ * SUBSYSTEM 4: GDI / dibdrv Compatibility Guard (gdi32.dll)
+ * =========================================================================== */
+typedef BOOL(WINAPI* PFN_RoundRect)(HDC, int, int, int, int, int, int);
+typedef BOOL(WINAPI* PFN_Rectangle)(HDC, int, int, int, int);
+typedef BOOL(WINAPI* PFN_Polyline)(HDC, const POINT*, int);
+typedef BOOL(WINAPI* PFN_Polygon)(HDC, const POINT*, int);
+typedef BOOL(WINAPI* PFN_PolyPolyline)(HDC, const POINT*, const DWORD*, DWORD);
+typedef BOOL(WINAPI* PFN_PolyPolygon)(HDC, const POINT*, const INT*, int);
+
+static PFN_RoundRect g_real_RoundRect = NULL;
+static PFN_Rectangle g_real_Rectangle = NULL;
+static PFN_Polyline g_real_Polyline = NULL;
+static PFN_Polygon g_real_Polygon = NULL;
+static PFN_PolyPolyline g_real_PolyPolyline = NULL;
+static PFN_PolyPolygon g_real_PolyPolygon = NULL;
+
+static BOOL WINAPI hook_RoundRect(HDC hdc, int l, int t, int r, int b, int w, int h) {
+    if (g_subsys_mask & PW_SUBSYS_GDI) {
+        if (r - l < 2 || b - t < 2) { record_hit(3); return TRUE; }
+        if ((w < 2 || h < 2) && g_real_Rectangle) {
+            record_hit(3);
+            return g_real_Rectangle(hdc, l, t, r, b);
+        }
+    }
+    return g_real_RoundRect ? g_real_RoundRect(hdc, l, t, r, b, w, h) : TRUE;
+}
+static BOOL WINAPI hook_Polyline(HDC hdc, const POINT* pts, int cpt) {
+    if ((g_subsys_mask & PW_SUBSYS_GDI) && (!pts || cpt < 2)) { record_hit(3); return TRUE; }
+    return g_real_Polyline ? g_real_Polyline(hdc, pts, cpt) : TRUE;
+}
+static BOOL WINAPI hook_Polygon(HDC hdc, const POINT* pts, int cpt) {
+    if ((g_subsys_mask & PW_SUBSYS_GDI) && (!pts || cpt < 2)) { record_hit(3); return TRUE; }
+    return g_real_Polygon ? g_real_Polygon(hdc, pts, cpt) : TRUE;
+}
+static BOOL WINAPI hook_PolyPolyline(HDC hdc, const POINT* pts, const DWORD* cnts, DWORD n) {
+    if (g_subsys_mask & PW_SUBSYS_GDI) {
+        if (!pts || !cnts || n == 0) { record_hit(3); return TRUE; }
+        for (DWORD i = 0; i < n; ++i) {
+            if (cnts[i] < 2) { record_hit(3); return TRUE; }
+        }
+    }
+    return g_real_PolyPolyline ? g_real_PolyPolyline(hdc, pts, cnts, n) : TRUE;
+}
+static BOOL WINAPI hook_PolyPolygon(HDC hdc, const POINT* pts, const INT* cnts, int n) {
+    if (g_subsys_mask & PW_SUBSYS_GDI) {
+        if (!pts || !cnts || n <= 0) { record_hit(3); return TRUE; }
+        for (int i = 0; i < n; ++i) {
+            if (cnts[i] < 2) { record_hit(3); return TRUE; }
+        }
+    }
+    return g_real_PolyPolygon ? g_real_PolyPolygon(hdc, pts, cnts, n) : TRUE;
+}
+
+/* ===========================================================================
+ * SUBSYSTEM 5: AppModel / MSIX Package Identity & AppPolicy (kernelbase/kernel32)
+ * =========================================================================== */
+#define PW_APPMODEL_ERROR_NO_PACKAGE 15700L
+
+static LONG WINAPI hook_GetCurrentPackageFullName(UINT32* len, PWSTR out_name) {
+    if (!len) return ERROR_INVALID_PARAMETER;
+    record_hit(4);
+    WCHAR fam[256] = {0};
+    DWORD n = GetEnvironmentVariableW(L"PLUGWINE_PACKAGE_FULLNAME", fam, 256);
+    if (n > 0 && n < 256) {
+        UINT32 need = (UINT32)n + 1;
+        if (*len < need || !out_name) { *len = need; return ERROR_INSUFFICIENT_BUFFER; }
+        memcpy(out_name, fam, need * sizeof(WCHAR));
+        *len = need;
+        return ERROR_SUCCESS;
+    }
+    *len = 0;
+    return PW_APPMODEL_ERROR_NO_PACKAGE;
+}
+
+static LONG WINAPI hook_GetCurrentPackageFamilyName(UINT32* len, PWSTR out_name) {
+    if (!len) return ERROR_INVALID_PARAMETER;
+    record_hit(4);
+    WCHAR fam[256] = {0};
+    DWORD n = GetEnvironmentVariableW(L"PLUGWINE_PACKAGE_FAMILY", fam, 256);
+    if (n > 0 && n < 256) {
+        UINT32 need = (UINT32)n + 1;
+        if (*len < need || !out_name) { *len = need; return ERROR_INSUFFICIENT_BUFFER; }
+        memcpy(out_name, fam, need * sizeof(WCHAR));
+        *len = need;
+        return ERROR_SUCCESS;
+    }
+    *len = 0;
+    return PW_APPMODEL_ERROR_NO_PACKAGE;
+}
+
+static LONG WINAPI hook_GetCurrentPackageId(UINT32* buf_len, BYTE* buf) {
+    (void)buf;
+    if (!buf_len) return ERROR_INVALID_PARAMETER;
+    record_hit(4);
+    *buf_len = 0;
+    return PW_APPMODEL_ERROR_NO_PACKAGE;
+}
+
+static LONG WINAPI hook_GetPackagesByPackageFamily(LPCWSTR family, UINT32* count,
+                                                   PWSTR* names, UINT32* buf_len,
+                                                   WCHAR* buffer) {
+    (void)family; (void)names; (void)buffer;
+    record_hit(4);
+    if (count) *count = 0;
+    if (buf_len) *buf_len = 0;
+    return ERROR_SUCCESS;
+}
+
+static LONG WINAPI hook_AppPolicyGetProcessTerminationMethod(HANDLE tok, int* policy) {
+    (void)tok;
+    if (!policy) return ERROR_INVALID_PARAMETER;
+    record_hit(4);
+    *policy = 0; /* AppPolicyProcessTerminationMethod_ExitProcess */
+    return ERROR_SUCCESS;
+}
+
+static LONG WINAPI hook_AppPolicyGetThreadInitializationType(HANDLE tok, int* policy) {
+    (void)tok;
+    if (!policy) return ERROR_INVALID_PARAMETER;
+    record_hit(4);
+    *policy = 0; /* AppPolicyThreadInitializationType_None */
+    return ERROR_SUCCESS;
+}
+
+/* ===========================================================================
+ * SUBSYSTEM 6: Terminal Services / Session Translator (wtsapi32, kernel32)
+ * =========================================================================== */
+typedef HANDLE(WINAPI* PFN_WTSOpenServerW)(LPWSTR);
+typedef HANDLE(WINAPI* PFN_WTSOpenServerA)(LPSTR);
+typedef BOOL(WINAPI* PFN_WTSQuerySessionInformationW)(HANDLE, DWORD, int, LPWSTR*, DWORD*);
+typedef void(WINAPI* PFN_WTSFreeMemory)(PVOID);
+
+static PFN_WTSOpenServerW g_real_WTSOpenServerW = NULL;
+static PFN_WTSOpenServerA g_real_WTSOpenServerA = NULL;
+static PFN_WTSQuerySessionInformationW g_real_WTSQuerySessionInformationW = NULL;
+static PFN_WTSFreeMemory g_real_WTSFreeMemory = NULL;
+
+/* Small tracking table for buffers we synthesized so WTSFreeMemory frees them safely */
+#define PW_WTS_ALLOC_MAX 64
+static void* g_wts_allocs[PW_WTS_ALLOC_MAX];
+
+static void* pw_wts_alloc(size_t sz) {
+    void* p = calloc(1, sz);
+    if (!p) return NULL;
+    EnterCriticalSection(&g_subsys_lock);
+    for (int i = 0; i < PW_WTS_ALLOC_MAX; ++i) {
+        if (!g_wts_allocs[i]) { g_wts_allocs[i] = p; break; }
+    }
+    LeaveCriticalSection(&g_subsys_lock);
+    return p;
+}
+
+static DWORD WINAPI hook_WTSGetActiveConsoleSessionId(void) {
+    record_hit(5);
+    return 1u;
+}
+
+static HANDLE WINAPI hook_WTSOpenServerW(LPWSTR server) {
+    if (g_real_WTSOpenServerW) {
+        HANDLE h = g_real_WTSOpenServerW(server);
+        if (h) return h;
+    }
+    record_hit(5);
+    return NULL; /* WTS_CURRENT_SERVER_HANDLE */
+}
+
+static HANDLE WINAPI hook_WTSOpenServerA(LPSTR server) {
+    if (g_real_WTSOpenServerA) {
+        HANDLE h = g_real_WTSOpenServerA(server);
+        if (h) return h;
+    }
+    record_hit(5);
+    return NULL;
+}
+
+static BOOL WINAPI hook_WTSQuerySessionInformationW(HANDLE hServer, DWORD sessionId,
+                                                     int infoClass, LPWSTR* ppBuffer,
+                                                     DWORD* pBytesReturned) {
+    if (g_real_WTSQuerySessionInformationW) {
+        if (g_real_WTSQuerySessionInformationW(hServer, sessionId, infoClass, ppBuffer, pBytesReturned))
+            return TRUE;
+    }
+    if (!ppBuffer || !pBytesReturned || !(g_subsys_mask & PW_SUBSYS_WTS)) return FALSE;
+    record_hit(5);
+    switch (infoClass) {
+        case 4: /* WTSSessionId */ {
+            DWORD* p = (DWORD*)pw_wts_alloc(sizeof(DWORD));
+            if (!p) return FALSE;
+            *p = 1u;
+            *ppBuffer = (LPWSTR)p;
+            *pBytesReturned = sizeof(DWORD);
+            return TRUE;
+        }
+        case 5: /* WTSUserName */ {
+            WCHAR user[128] = L"user";
+            DWORD n = GetEnvironmentVariableW(L"USERNAME", user, 128);
+            if (n == 0 || n >= 128) wcscpy(user, L"user");
+            size_t bytes = (wcslen(user) + 1) * sizeof(WCHAR);
+            WCHAR* p = (WCHAR*)pw_wts_alloc(bytes);
+            if (!p) return FALSE;
+            memcpy(p, user, bytes);
+            *ppBuffer = p;
+            *pBytesReturned = (DWORD)bytes;
+            return TRUE;
+        }
+        case 6: /* WTSWinStationName */ {
+            const WCHAR* ws = L"Console";
+            size_t bytes = (wcslen(ws) + 1) * sizeof(WCHAR);
+            WCHAR* p = (WCHAR*)pw_wts_alloc(bytes);
+            if (!p) return FALSE;
+            memcpy(p, ws, bytes);
+            *ppBuffer = p;
+            *pBytesReturned = (DWORD)bytes;
+            return TRUE;
+        }
+        case 8: /* WTSConnectState */ {
+            int* p = (int*)pw_wts_alloc(sizeof(int));
+            if (!p) return FALSE;
+            *p = 0; /* WTSActive */
+            *ppBuffer = (LPWSTR)p;
+            *pBytesReturned = sizeof(int);
+            return TRUE;
+        }
+        case 16: /* WTSClientProtocolType */ {
+            USHORT* p = (USHORT*)pw_wts_alloc(sizeof(USHORT));
+            if (!p) return FALSE;
+            *p = 0; /* Console */
+            *ppBuffer = (LPWSTR)p;
+            *pBytesReturned = sizeof(USHORT);
+            return TRUE;
+        }
+        case 29: /* WTSIsRemoteSession */ {
+            BOOLEAN* p = (BOOLEAN*)pw_wts_alloc(sizeof(BOOLEAN));
+            if (!p) return FALSE;
+            *p = FALSE;
+            *ppBuffer = (LPWSTR)p;
+            *pBytesReturned = sizeof(BOOLEAN);
+            return TRUE;
+        }
+        default:
+            return FALSE;
+    }
+}
+
+static void WINAPI hook_WTSFreeMemory(PVOID p) {
+    if (!p) return;
+    int ours = 0;
+    EnterCriticalSection(&g_subsys_lock);
+    for (int i = 0; i < PW_WTS_ALLOC_MAX; ++i) {
+        if (g_wts_allocs[i] == p) {
+            g_wts_allocs[i] = NULL;
+            ours = 1;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_subsys_lock);
+    if (ours) { free(p); return; }
+    if (g_real_WTSFreeMemory) g_real_WTSFreeMemory(p);
+}
+
+/* ===========================================================================
+ * Dynamic resolution & lookup wiring
+ * =========================================================================== */
+void pw_subsys_resolve_procs(void) {
+    HMODULE combase = GetModuleHandleA("combase.dll");
+    if (combase) {
+        if (!g_real_RoGetActivationFactory)
+            g_real_RoGetActivationFactory = (PFN_RoGetActivationFactory)(void*)raw_proc(combase, "RoGetActivationFactory");
+        if (!g_real_RoActivateInstance)
+            g_real_RoActivateInstance = (PFN_RoActivateInstance)(void*)raw_proc(combase, "RoActivateInstance");
+        if (!g_real_WindowsGetStringRawBuffer)
+            g_real_WindowsGetStringRawBuffer = (PFN_WindowsGetStringRawBuffer)(void*)raw_proc(combase, "WindowsGetStringRawBuffer");
+        if (!g_real_WindowsCreateString)
+            g_real_WindowsCreateString = (PFN_WindowsCreateString)(void*)raw_proc(combase, "WindowsCreateString");
+    }
+    HMODULE ole = GetModuleHandleA("ole32.dll");
+    if (!ole) ole = combase;
+    if (ole) {
+        if (!g_real_CoCreateInstance)
+            g_real_CoCreateInstance = (PFN_CoCreateInstance)(void*)raw_proc(ole, "CoCreateInstance");
+        if (!g_real_CoTaskMemAlloc)
+            g_real_CoTaskMemAlloc = (PFN_CoTaskMemAlloc)(void*)raw_proc(ole, "CoTaskMemAlloc");
+        if (!g_real_CoTaskMemFree)
+            g_real_CoTaskMemFree = (PFN_CoTaskMemFree)(void*)raw_proc(ole, "CoTaskMemFree");
+    }
+    HMODULE shcore = GetModuleHandleA("shcore.dll");
+    if (shcore) {
+        if (!g_real_GetScaleFactorForMonitor)
+            g_real_GetScaleFactorForMonitor = (PFN_GetScaleFactorForMonitor)(void*)raw_proc(shcore, "GetScaleFactorForMonitor");
+        if (!g_real_GetDpiForMonitor)
+            g_real_GetDpiForMonitor = (PFN_GetDpiForMonitor)(void*)raw_proc(shcore, "GetDpiForMonitor");
+        if (!g_real_SetProcessDpiAwareness)
+            g_real_SetProcessDpiAwareness = (PFN_SetProcessDpiAwareness)(void*)raw_proc(shcore, "SetProcessDpiAwareness");
+    }
+    HMODULE shell32 = GetModuleHandleA("shell32.dll");
+    if (shell32) {
+        if (!g_real_SetAppUserModelID)
+            g_real_SetAppUserModelID = (PFN_SetAppUserModelID)(void*)raw_proc(shell32, "SetCurrentProcessExplicitAppUserModelID");
+        if (!g_real_GetAppUserModelID)
+            g_real_GetAppUserModelID = (PFN_GetAppUserModelID)(void*)raw_proc(shell32, "GetCurrentProcessExplicitAppUserModelID");
+    }
+    HMODULE dwm = GetModuleHandleA("dwmapi.dll");
+    if (dwm) {
+        if (!g_real_DwmSetWindowAttribute)
+            g_real_DwmSetWindowAttribute = (PFN_DwmSetWindowAttribute)(void*)raw_proc(dwm, "DwmSetWindowAttribute");
+        if (!g_real_DwmGetWindowAttribute)
+            g_real_DwmGetWindowAttribute = (PFN_DwmGetWindowAttribute)(void*)raw_proc(dwm, "DwmGetWindowAttribute");
+        if (!g_real_DwmIsCompositionEnabled)
+            g_real_DwmIsCompositionEnabled = (PFN_DwmIsCompositionEnabled)(void*)raw_proc(dwm, "DwmIsCompositionEnabled");
+        if (!g_real_DwmExtendFrameIntoClientArea)
+            g_real_DwmExtendFrameIntoClientArea = (PFN_DwmExtendFrameIntoClientArea)(void*)raw_proc(dwm, "DwmExtendFrameIntoClientArea");
+    }
+    HMODULE u32 = GetModuleHandleA("user32.dll");
+    if (u32) {
+        if (!g_real_RegisterTouchWindow)
+            g_real_RegisterTouchWindow = (PFN_RegisterTouchWindow)(void*)raw_proc(u32, "RegisterTouchWindow");
+        if (!g_real_UnregisterTouchWindow)
+            g_real_UnregisterTouchWindow = (PFN_UnregisterTouchWindow)(void*)raw_proc(u32, "UnregisterTouchWindow");
+        if (!g_real_SetGestureConfig)
+            g_real_SetGestureConfig = (PFN_SetGestureConfig)(void*)raw_proc(u32, "SetGestureConfig");
+        if (!g_real_SetProcessDpiAwarenessContext)
+            g_real_SetProcessDpiAwarenessContext = (PFN_SetProcessDpiAwarenessContext)(void*)raw_proc(u32, "SetProcessDpiAwarenessContext");
+        if (!g_real_SetThreadDpiAwarenessContext)
+            g_real_SetThreadDpiAwarenessContext = (PFN_SetThreadDpiAwarenessContext)(void*)raw_proc(u32, "SetThreadDpiAwarenessContext");
+    }
+    HMODULE gdi = GetModuleHandleA("gdi32.dll");
+    if (gdi) {
+        if (!g_real_RoundRect)
+            g_real_RoundRect = (PFN_RoundRect)(void*)raw_proc(gdi, "RoundRect");
+        if (!g_real_Rectangle)
+            g_real_Rectangle = (PFN_Rectangle)(void*)raw_proc(gdi, "Rectangle");
+        if (!g_real_Polyline)
+            g_real_Polyline = (PFN_Polyline)(void*)raw_proc(gdi, "Polyline");
+        if (!g_real_Polygon)
+            g_real_Polygon = (PFN_Polygon)(void*)raw_proc(gdi, "Polygon");
+        if (!g_real_PolyPolyline)
+            g_real_PolyPolyline = (PFN_PolyPolyline)(void*)raw_proc(gdi, "PolyPolyline");
+        if (!g_real_PolyPolygon)
+            g_real_PolyPolygon = (PFN_PolyPolygon)(void*)raw_proc(gdi, "PolyPolygon");
+    }
+    HMODULE wts = GetModuleHandleA("wtsapi32.dll");
+    if (wts) {
+        if (!g_real_WTSOpenServerW)
+            g_real_WTSOpenServerW = (PFN_WTSOpenServerW)(void*)raw_proc(wts, "WTSOpenServerW");
+        if (!g_real_WTSOpenServerA)
+            g_real_WTSOpenServerA = (PFN_WTSOpenServerA)(void*)raw_proc(wts, "WTSOpenServerA");
+        if (!g_real_WTSQuerySessionInformationW)
+            g_real_WTSQuerySessionInformationW = (PFN_WTSQuerySessionInformationW)(void*)raw_proc(wts, "WTSQuerySessionInformationW");
+        if (!g_real_WTSFreeMemory)
+            g_real_WTSFreeMemory = (PFN_WTSFreeMemory)(void*)raw_proc(wts, "WTSFreeMemory");
+    }
+}
+
+void* pw_subsys_lookup_iat(const char* dll, const char* fn) {
+    if (!dll || !fn || !g_subsys_mask) return NULL;
+    pw_subsys_resolve_procs();
+
+    /* Subsystem 1: WinRT */
+    if ((g_subsys_mask & PW_SUBSYS_WINRT) &&
+        (_stricmp(dll, "combase.dll") == 0 ||
+         _strnicmp(dll, "api-ms-win-core-winrt-", 22) == 0)) {
+        if (strcmp(fn, "RoGetActivationFactory") == 0) return (void*)hook_RoGetActivationFactory;
+        if (strcmp(fn, "RoActivateInstance") == 0) return (void*)hook_RoActivateInstance;
+    }
+
+    /* Subsystem 2: Shell / IFileOperation / Shcore DPI / AppUserModelID */
+    if (g_subsys_mask & PW_SUBSYS_SHELL) {
+        if ((_stricmp(dll, "ole32.dll") == 0 || _stricmp(dll, "combase.dll") == 0) &&
+            strcmp(fn, "CoCreateInstance") == 0 && g_real_CoCreateInstance)
+            return (void*)hook_CoCreateInstance;
+        if (_stricmp(dll, "shcore.dll") == 0) {
+            if (strcmp(fn, "GetScaleFactorForMonitor") == 0) return (void*)hook_GetScaleFactorForMonitor;
+            if (strcmp(fn, "GetDpiForMonitor") == 0) return (void*)hook_GetDpiForMonitor;
+            if (strcmp(fn, "SetProcessDpiAwareness") == 0) return (void*)hook_SetProcessDpiAwareness;
+        }
+        if (_stricmp(dll, "shell32.dll") == 0) {
+            if (strcmp(fn, "SetCurrentProcessExplicitAppUserModelID") == 0)
+                return (void*)hook_SetCurrentProcessExplicitAppUserModelID;
+            if (strcmp(fn, "GetCurrentProcessExplicitAppUserModelID") == 0)
+                return (void*)hook_GetCurrentProcessExplicitAppUserModelID;
+        }
+    }
+
+    /* Subsystem 3: DWM / Touch / DPI Awareness */
+    if (g_subsys_mask & PW_SUBSYS_DWM) {
+        if (_stricmp(dll, "dwmapi.dll") == 0) {
+            if (strcmp(fn, "DwmSetWindowAttribute") == 0) return (void*)hook_DwmSetWindowAttribute;
+            if (strcmp(fn, "DwmGetWindowAttribute") == 0) return (void*)hook_DwmGetWindowAttribute;
+            if (strcmp(fn, "DwmIsCompositionEnabled") == 0) return (void*)hook_DwmIsCompositionEnabled;
+            if (strcmp(fn, "DwmExtendFrameIntoClientArea") == 0) return (void*)hook_DwmExtendFrameIntoClientArea;
+        }
+        if (_stricmp(dll, "user32.dll") == 0) {
+            if (strcmp(fn, "RegisterTouchWindow") == 0) return (void*)hook_RegisterTouchWindow;
+            if (strcmp(fn, "UnregisterTouchWindow") == 0) return (void*)hook_UnregisterTouchWindow;
+            if (strcmp(fn, "SetGestureConfig") == 0) return (void*)hook_SetGestureConfig;
+            if (strcmp(fn, "SetProcessDpiAwarenessContext") == 0) return (void*)hook_SetProcessDpiAwarenessContext;
+            if (strcmp(fn, "SetThreadDpiAwarenessContext") == 0) return (void*)hook_SetThreadDpiAwarenessContext;
+        }
+    }
+
+    /* Subsystem 4: GDI dibdrv guards */
+    if ((g_subsys_mask & PW_SUBSYS_GDI) && _stricmp(dll, "gdi32.dll") == 0) {
+        if (strcmp(fn, "RoundRect") == 0 && g_real_RoundRect) return (void*)hook_RoundRect;
+        if (strcmp(fn, "Polyline") == 0 && g_real_Polyline) return (void*)hook_Polyline;
+        if (strcmp(fn, "Polygon") == 0 && g_real_Polygon) return (void*)hook_Polygon;
+        if (strcmp(fn, "PolyPolyline") == 0 && g_real_PolyPolyline) return (void*)hook_PolyPolyline;
+        if (strcmp(fn, "PolyPolygon") == 0 && g_real_PolyPolygon) return (void*)hook_PolyPolygon;
+    }
+
+    /* Subsystem 5: AppModel / MSIX Package Identity & AppPolicy */
+    if ((g_subsys_mask & PW_SUBSYS_APPMODEL) &&
+        (_stricmp(dll, "kernelbase.dll") == 0 ||
+         _stricmp(dll, "kernel32.dll") == 0 ||
+         _strnicmp(dll, "api-ms-win-appmodel-", 20) == 0)) {
+        if (strcmp(fn, "GetCurrentPackageFullName") == 0) return (void*)hook_GetCurrentPackageFullName;
+        if (strcmp(fn, "GetCurrentPackageFamilyName") == 0) return (void*)hook_GetCurrentPackageFamilyName;
+        if (strcmp(fn, "GetCurrentPackageId") == 0) return (void*)hook_GetCurrentPackageId;
+        if (strcmp(fn, "GetPackagesByPackageFamily") == 0) return (void*)hook_GetPackagesByPackageFamily;
+        if (strcmp(fn, "AppPolicyGetProcessTerminationMethod") == 0) return (void*)hook_AppPolicyGetProcessTerminationMethod;
+        if (strcmp(fn, "AppPolicyGetThreadInitializationType") == 0) return (void*)hook_AppPolicyGetThreadInitializationType;
+    }
+
+    /* Subsystem 6: Terminal Services / Session */
+    if (g_subsys_mask & PW_SUBSYS_WTS) {
+        if (_stricmp(dll, "kernel32.dll") == 0 && strcmp(fn, "WTSGetActiveConsoleSessionId") == 0)
+            return (void*)hook_WTSGetActiveConsoleSessionId;
+        if (_stricmp(dll, "wtsapi32.dll") == 0) {
+            if (strcmp(fn, "WTSOpenServerW") == 0) return (void*)hook_WTSOpenServerW;
+            if (strcmp(fn, "WTSOpenServerA") == 0) return (void*)hook_WTSOpenServerA;
+            if (strcmp(fn, "WTSQuerySessionInformationW") == 0) return (void*)hook_WTSQuerySessionInformationW;
+            if (strcmp(fn, "WTSFreeMemory") == 0) return (void*)hook_WTSFreeMemory;
+        }
+    }
+
+    return NULL;
+}
+
+FARPROC pw_subsys_intercept_getproc(HMODULE mod, LPCSTR proc_name) {
+    /* Ordinal lookups have high word == 0; pass straight through. */
+    if (!mod || !proc_name || ((ULONG_PTR)proc_name >> 16) == 0) return NULL;
+    if (!g_subsys_mask) return NULL;
+    char mod_path[MAX_PATH] = {0};
+    DWORD n = GetModuleFileNameA(mod, mod_path, sizeof(mod_path));
+    if (n == 0 || n >= sizeof(mod_path)) return NULL;
+    const char* s1 = strrchr(mod_path, '\\');
+    const char* s2 = strrchr(mod_path, '/');
+    const char* base = (s1 > s2) ? s1 : s2;
+    base = base ? base + 1 : mod_path;
+    return (FARPROC)pw_subsys_lookup_iat(base, proc_name);
+}
+
+void pw_subsys_init(PW_PFN_GetProcAddress raw_get_proc_address) {
+    g_raw_GetProcAddress = raw_get_proc_address;
+    if (!g_subsys_lock_init) {
+        InitializeCriticalSection(&g_subsys_lock);
+        g_subsys_lock_init = 1;
+    }
+    parse_subsys_env();
+    pw_subsys_resolve_procs();
+}
+
+void pw_subsys_shutdown(void) {
+    if (g_subsys_lock_init) {
+        EnterCriticalSection(&g_subsys_lock);
+        for (int i = 0; i < PW_WTS_ALLOC_MAX; ++i) {
+            if (g_wts_allocs[i]) { free(g_wts_allocs[i]); g_wts_allocs[i] = NULL; }
+        }
+        LeaveCriticalSection(&g_subsys_lock);
+        DeleteCriticalSection(&g_subsys_lock);
+        g_subsys_lock_init = 0;
+    }
+}
+
+uint32_t pw_subsys_get_mask(void) { return g_subsys_mask; }
+
+uint32_t pw_subsys_get_hits(uint32_t subsys_bit) {
+    switch (subsys_bit) {
+        case PW_SUBSYS_WINRT:    return (uint32_t)g_subsys_hits[0];
+        case PW_SUBSYS_SHELL:    return (uint32_t)g_subsys_hits[1];
+        case PW_SUBSYS_DWM:      return (uint32_t)g_subsys_hits[2];
+        case PW_SUBSYS_GDI:      return (uint32_t)g_subsys_hits[3];
+        case PW_SUBSYS_APPMODEL: return (uint32_t)g_subsys_hits[4];
+        case PW_SUBSYS_WTS:      return (uint32_t)g_subsys_hits[5];
+        default: {
+            uint32_t total = 0;
+            for (int i = 0; i < PW_SUBSYS_COUNT; ++i) total += (uint32_t)g_subsys_hits[i];
+            return total;
+        }
+    }
+}

@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "subsys_shim.h"
+
 #define LONGENE_MAGIC 0x4c4f4e47u
 #define LONGENE_IPC_VERSION 1
 #define MSG_OPEN 1
@@ -44,6 +46,9 @@ typedef BOOL(WINAPI* PFN_GetOverlappedResult)(HANDLE, LPOVERLAPPED, LPDWORD, BOO
 typedef BOOL(WINAPI* PFN_CloseHandle)(HANDLE);
 typedef HMODULE(WINAPI* PFN_LoadLibraryA)(LPCSTR);
 typedef HMODULE(WINAPI* PFN_LoadLibraryW)(LPCWSTR);
+typedef HMODULE(WINAPI* PFN_LoadLibraryExA)(LPCSTR, HANDLE, DWORD);
+typedef HMODULE(WINAPI* PFN_LoadLibraryExW)(LPCWSTR, HANDLE, DWORD);
+typedef FARPROC(WINAPI* PFN_GetProcAddress)(HMODULE, LPCSTR);
 typedef BOOL(WINAPI* PFN_CreateProcessA)(LPCSTR, LPSTR, LPSECURITY_ATTRIBUTES,
                                          LPSECURITY_ATTRIBUTES, BOOL, DWORD,
                                          LPVOID, LPCSTR, LPSTARTUPINFOA,
@@ -64,6 +69,9 @@ static PFN_GetOverlappedResult g_real_GetOverlappedResult = NULL;
 static PFN_CloseHandle g_real_CloseHandle = NULL;
 static PFN_LoadLibraryA g_real_LoadLibraryA = NULL;
 static PFN_LoadLibraryW g_real_LoadLibraryW = NULL;
+static PFN_LoadLibraryExA g_real_LoadLibraryExA = NULL;
+static PFN_LoadLibraryExW g_real_LoadLibraryExW = NULL;
+static PFN_GetProcAddress g_real_GetProcAddress = NULL;
 static PFN_CreateProcessA g_real_CreateProcessA = NULL;
 static PFN_CreateProcessW g_real_CreateProcessW = NULL;
 static HMODULE g_setupapi_shim = NULL;
@@ -435,7 +443,9 @@ static HMODULE WINAPI hook_LoadLibraryA(LPCSTR lpLibFileName) {
             if (s) return s;
         }
     }
-    return g_real_LoadLibraryA(lpLibFileName);
+    HMODULE m = g_real_LoadLibraryA(lpLibFileName);
+    if (m) pw_subsys_resolve_procs();
+    return m;
 }
 
 static HMODULE WINAPI hook_LoadLibraryW(LPCWSTR lpLibFileName) {
@@ -451,11 +461,73 @@ static HMODULE WINAPI hook_LoadLibraryW(LPCWSTR lpLibFileName) {
             if (s) return s;
         }
     }
-    return g_real_LoadLibraryW(lpLibFileName);
+    HMODULE m = g_real_LoadLibraryW(lpLibFileName);
+    if (m) pw_subsys_resolve_procs();
+    return m;
+}
+
+static HMODULE WINAPI hook_LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
+    if (lpLibFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {
+        if (_stricmp(lpLibFileName, "setupapi.dll") == 0 ||
+            _stricmp(lpLibFileName, "setupapi") == 0) {
+            HMODULE s = get_env_shim("PLUGWINE_SETUPAPI_DLL", &g_setupapi_shim);
+            if (s) return s;
+        }
+        if (_stricmp(lpLibFileName, "winscard.dll") == 0 ||
+            _stricmp(lpLibFileName, "winscard") == 0) {
+            HMODULE s = get_env_shim("PLUGWINE_WINSCARD_DLL", &g_winscard_shim);
+            if (s) return s;
+        }
+    }
+    HMODULE m = g_real_LoadLibraryExA ? g_real_LoadLibraryExA(lpLibFileName, hFile, dwFlags) : NULL;
+    if (m) pw_subsys_resolve_procs();
+    return m;
+}
+
+static HMODULE WINAPI hook_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
+    if (lpLibFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {
+        if (_wcsicmp(lpLibFileName, L"setupapi.dll") == 0 ||
+            _wcsicmp(lpLibFileName, L"setupapi") == 0) {
+            HMODULE s = get_env_shim("PLUGWINE_SETUPAPI_DLL", &g_setupapi_shim);
+            if (s) return s;
+        }
+        if (_wcsicmp(lpLibFileName, L"winscard.dll") == 0 ||
+            _wcsicmp(lpLibFileName, L"winscard") == 0) {
+            HMODULE s = get_env_shim("PLUGWINE_WINSCARD_DLL", &g_winscard_shim);
+            if (s) return s;
+        }
+    }
+    HMODULE m = g_real_LoadLibraryExW ? g_real_LoadLibraryExW(lpLibFileName, hFile, dwFlags) : NULL;
+    if (m) pw_subsys_resolve_procs();
+    return m;
+}
+
+static FARPROC WINAPI hook_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {
+    FARPROC sub = pw_subsys_intercept_getproc(hModule, lpProcName);
+    if (sub) return sub;
+    return g_real_GetProcAddress ? g_real_GetProcAddress(hModule, lpProcName) : NULL;
+}
+
+static int same_bitness_as_self(HANDLE hChild) {
+    typedef BOOL(WINAPI* PFN_IsWow64Process)(HANDLE, PBOOL);
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    PFN_IsWow64Process pIsWow64 =
+        k32 ? (PFN_IsWow64Process)(void*)(g_real_GetProcAddress
+                                              ? g_real_GetProcAddress(k32, "IsWow64Process")
+                                              : GetProcAddress(k32, "IsWow64Process"))
+            : NULL;
+    if (!pIsWow64) return 1;
+    BOOL self_wow = FALSE, child_wow = FALSE;
+    if (!pIsWow64(GetCurrentProcess(), &self_wow)) return 1;
+    if (!pIsWow64(hChild, &child_wow)) return 1;
+    return self_wow == child_wow;
 }
 
 static void inject_self_into_child(HANDLE hProcess) {
     if (!g_self_module || !hProcess) return;
+    /* Guard cross-arch spawning (e.g. 32-bit sldIM.exe spawning 64-bit msedgewebview2.exe):
+     * injecting a 32-bit DLL into a 64-bit process (or vice versa) would fail/crash. */
+    if (!same_bitness_as_self(hProcess)) return;
     char dll_path[MAX_PATH] = {0};
     DWORD len = GetModuleFileNameA(g_self_module, dll_path, sizeof(dll_path));
     if (len == 0 || len >= sizeof(dll_path)) return;
@@ -466,7 +538,9 @@ static void inject_self_into_child(HANDLE hProcess) {
     if (WriteProcessMemory(hProcess, remote, dll_path, sz, NULL)) {
         HMODULE k32 = GetModuleHandleA("kernel32.dll");
         LPTHREAD_START_ROUTINE load_lib =
-            (LPTHREAD_START_ROUTINE)(void*)GetProcAddress(k32, "LoadLibraryA");
+            (LPTHREAD_START_ROUTINE)(void*)(g_real_GetProcAddress
+                                                ? g_real_GetProcAddress(k32, "LoadLibraryA")
+                                                : GetProcAddress(k32, "LoadLibraryA"));
         if (load_lib) {
             HANDLE th = CreateRemoteThread(hProcess, NULL, 0, load_lib, remote, 0, NULL);
             if (th) {
@@ -506,360 +580,9 @@ static BOOL WINAPI hook_CreateProcessW(
     return ok;
 }
 
-/* ---------------------------------------------------------------------------
- * Wine desktop app compatibility shims (zero extra PE link dependencies):
- * 1) IFileOperation COM implementation: upstream Wine shell32 stubs CopyItem /
- *    MoveItem / DeleteItem with E_NOTIMPL, causing apps like Xara Designer Pro+
- *    and WinMerge to abort on startup or file operations.
- * 2) GDI RoundRect / Polyline guard: upstream Wine win32u dibdrv asserts
- *    `num >= 2` in solid_pen_lines when RoundRect is called with ellipse width
- *    or height < 2 (e.g. Xara's dark theme 1x1 corners). Falling back to
- *    Rectangle matches native Windows GDI and prevents SIGABRT.
- * --------------------------------------------------------------------------- */
-typedef struct {
-    DWORD Data1;
-    WORD Data2;
-    WORD Data3;
-    BYTE Data4[8];
-} PW_GUID;
-
-static const PW_GUID kPW_CLSID_FileOperation = {
-    0x3ad05575u, 0x8857u, 0x4850u,
-    {0x92, 0x77, 0x11, 0xb8, 0x5b, 0xdb, 0x8e, 0x09}};
-static const PW_GUID kPW_IID_IFileOperation = {
-    0x947aab5fu, 0x0a5cu, 0x4c13u,
-    {0xb4, 0xd6, 0x4b, 0xf7, 0x83, 0x6f, 0xc9, 0xf8}};
-static const PW_GUID kPW_IID_IUnknown = {
-    0x00000000u, 0x0000u, 0x0000u,
-    {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
-
-static int pw_guid_eq(const void* a, const void* b) {
-    return a && b && memcmp(a, b, sizeof(PW_GUID)) == 0;
-}
-
-typedef HRESULT(WINAPI* PFN_CoCreateInstance)(const void*, void*, DWORD,
-                                              const void*, void**);
-typedef void(WINAPI* PFN_CoTaskMemFree)(void*);
-typedef BOOL(WINAPI* PFN_RoundRect)(HDC, int, int, int, int, int, int);
-typedef BOOL(WINAPI* PFN_Rectangle)(HDC, int, int, int, int);
-typedef BOOL(WINAPI* PFN_Polyline)(HDC, const POINT*, int);
-typedef BOOL(WINAPI* PFN_Polygon)(HDC, const POINT*, int);
-typedef BOOL(WINAPI* PFN_PolyPolyline)(HDC, const POINT*, const DWORD*, DWORD);
-typedef BOOL(WINAPI* PFN_PolyPolygon)(HDC, const POINT*, const INT*, int);
-
-static PFN_CoCreateInstance g_real_CoCreateInstance = NULL;
-static PFN_CoTaskMemFree g_real_CoTaskMemFree = NULL;
-static PFN_RoundRect g_real_RoundRect = NULL;
-static PFN_Rectangle g_real_Rectangle = NULL;
-static PFN_Polyline g_real_Polyline = NULL;
-static PFN_Polygon g_real_Polygon = NULL;
-static PFN_PolyPolyline g_real_PolyPolyline = NULL;
-static PFN_PolyPolygon g_real_PolyPolygon = NULL;
-
-/* Minimal IShellItem vtable prefix (QI, AddRef, Release, BindToHandler, GetParent, GetDisplayName). */
-typedef struct PW_IShellItem PW_IShellItem;
-typedef struct {
-    HRESULT(WINAPI* QueryInterface)(PW_IShellItem*, const void*, void**);
-    ULONG(WINAPI* AddRef)(PW_IShellItem*);
-    ULONG(WINAPI* Release)(PW_IShellItem*);
-    HRESULT(WINAPI* BindToHandler)(PW_IShellItem*, void*, const void*, const void*, void**);
-    HRESULT(WINAPI* GetParent)(PW_IShellItem*, PW_IShellItem**);
-    HRESULT(WINAPI* GetDisplayName)(PW_IShellItem*, DWORD, LPWSTR*);
-} PW_IShellItemVtbl;
-struct PW_IShellItem {
-    const PW_IShellItemVtbl* lpVtbl;
-};
-
-#define PW_SIGDN_FILESYSPATH 0x80058000u
-
-typedef struct PW_FileOp PW_FileOp;
-typedef struct {
-    HRESULT(WINAPI* QueryInterface)(PW_FileOp*, const void*, void**);
-    ULONG(WINAPI* AddRef)(PW_FileOp*);
-    ULONG(WINAPI* Release)(PW_FileOp*);
-    HRESULT(WINAPI* Advise)(PW_FileOp*, void*, DWORD*);
-    HRESULT(WINAPI* Unadvise)(PW_FileOp*, DWORD);
-    HRESULT(WINAPI* SetOperationFlags)(PW_FileOp*, DWORD);
-    HRESULT(WINAPI* SetProgressMessage)(PW_FileOp*, LPCWSTR);
-    HRESULT(WINAPI* SetProgressDialog)(PW_FileOp*, void*);
-    HRESULT(WINAPI* SetProperties)(PW_FileOp*, void*);
-    HRESULT(WINAPI* SetOwnerWindow)(PW_FileOp*, HWND);
-    HRESULT(WINAPI* ApplyPropertiesToItem)(PW_FileOp*, PW_IShellItem*);
-    HRESULT(WINAPI* ApplyPropertiesToItems)(PW_FileOp*, void*);
-    HRESULT(WINAPI* RenameItem)(PW_FileOp*, PW_IShellItem*, LPCWSTR, void*);
-    HRESULT(WINAPI* RenameItems)(PW_FileOp*, void*, LPCWSTR);
-    HRESULT(WINAPI* MoveItem)(PW_FileOp*, PW_IShellItem*, PW_IShellItem*, LPCWSTR, void*);
-    HRESULT(WINAPI* MoveItems)(PW_FileOp*, void*, PW_IShellItem*);
-    HRESULT(WINAPI* CopyItem)(PW_FileOp*, PW_IShellItem*, PW_IShellItem*, LPCWSTR, void*);
-    HRESULT(WINAPI* CopyItems)(PW_FileOp*, void*, PW_IShellItem*);
-    HRESULT(WINAPI* DeleteItem)(PW_FileOp*, PW_IShellItem*, void*);
-    HRESULT(WINAPI* DeleteItems)(PW_FileOp*, void*);
-    HRESULT(WINAPI* NewItem)(PW_FileOp*, PW_IShellItem*, DWORD, LPCWSTR, LPCWSTR, void*);
-    HRESULT(WINAPI* PerformOperations)(PW_FileOp*);
-    HRESULT(WINAPI* GetAnyOperationsAborted)(PW_FileOp*, BOOL*);
-} PW_FileOpVtbl;
-
-typedef struct {
-    int kind; /* 1=copy, 2=move, 3=delete */
-    WCHAR src[MAX_PATH * 2];
-    WCHAR dst_dir[MAX_PATH * 2];
-    WCHAR new_name[MAX_PATH];
-} PW_PendingFileOp;
-
-struct PW_FileOp {
-    const PW_FileOpVtbl* lpVtbl;
-    LONG ref;
-    DWORD flags;
-    PW_PendingFileOp ops[64];
-    int op_count;
-};
-
-static void pw_copy_recursive(const WCHAR* src, const WCHAR* dst) {
-    DWORD attr = GetFileAttributesW(src);
-    if (attr == INVALID_FILE_ATTRIBUTES) return;
-    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
-        CreateDirectoryW(dst, NULL);
-        WCHAR pattern[MAX_PATH * 2];
-        _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls\\*", src);
-        pattern[MAX_PATH * 2 - 1] = 0;
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW(pattern, &fd);
-        if (h == INVALID_HANDLE_VALUE) return;
-        do {
-            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
-                continue;
-            WCHAR s2[MAX_PATH * 2], d2[MAX_PATH * 2];
-            _snwprintf(s2, MAX_PATH * 2 - 1, L"%ls\\%ls", src, fd.cFileName);
-            _snwprintf(d2, MAX_PATH * 2 - 1, L"%ls\\%ls", dst, fd.cFileName);
-            s2[MAX_PATH * 2 - 1] = 0;
-            d2[MAX_PATH * 2 - 1] = 0;
-            pw_copy_recursive(s2, d2);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    } else {
-        CopyFileW(src, dst, FALSE);
-    }
-}
-
-static const WCHAR* pw_base_name(const WCHAR* p) {
-    const WCHAR* s1 = wcsrchr(p, L'\\');
-    const WCHAR* s2 = wcsrchr(p, L'/');
-    const WCHAR* s = (s1 > s2) ? s1 : s2;
-    return s ? s + 1 : p;
-}
-
-static ULONG WINAPI pw_fo_AddRef(PW_FileOp* self) {
-    return (ULONG)InterlockedIncrement(&self->ref);
-}
-static ULONG WINAPI pw_fo_Release(PW_FileOp* self) {
-    ULONG r = (ULONG)InterlockedDecrement(&self->ref);
-    if (r == 0) free(self);
-    return r;
-}
-static HRESULT WINAPI pw_fo_QueryInterface(PW_FileOp* self, const void* riid, void** ppv) {
-    if (!ppv) return E_POINTER;
-    if (pw_guid_eq(riid, &kPW_IID_IUnknown) || pw_guid_eq(riid, &kPW_IID_IFileOperation)) {
-        *ppv = self;
-        pw_fo_AddRef(self);
-        return S_OK;
-    }
-    *ppv = NULL;
-    return E_NOINTERFACE;
-}
-static HRESULT WINAPI pw_fo_Advise(PW_FileOp* self, void* sink, DWORD* cookie) {
-    (void)self; (void)sink;
-    if (cookie) *cookie = 1;
-    return S_OK;
-}
-static HRESULT WINAPI pw_fo_Unadvise(PW_FileOp* self, DWORD cookie) {
-    (void)self; (void)cookie; return S_OK;
-}
-static HRESULT WINAPI pw_fo_SetOperationFlags(PW_FileOp* self, DWORD flags) {
-    self->flags = flags; return S_OK;
-}
-static HRESULT WINAPI pw_fo_SetProgressMessage(PW_FileOp* self, LPCWSTR msg) {
-    (void)self; (void)msg; return S_OK;
-}
-static HRESULT WINAPI pw_fo_SetProgressDialog(PW_FileOp* self, void* dlg) {
-    (void)self; (void)dlg; return S_OK;
-}
-static HRESULT WINAPI pw_fo_SetProperties(PW_FileOp* self, void* arr) {
-    (void)self; (void)arr; return S_OK;
-}
-static HRESULT WINAPI pw_fo_SetOwnerWindow(PW_FileOp* self, HWND hwnd) {
-    (void)self; (void)hwnd; return S_OK;
-}
-static HRESULT WINAPI pw_fo_ApplyPropertiesToItem(PW_FileOp* self, PW_IShellItem* item) {
-    (void)self; (void)item; return S_OK;
-}
-static HRESULT WINAPI pw_fo_ApplyPropertiesToItems(PW_FileOp* self, void* items) {
-    (void)self; (void)items; return S_OK;
-}
-static HRESULT WINAPI pw_fo_RenameItem(PW_FileOp* self, PW_IShellItem* item, LPCWSTR name, void* sink) {
-    (void)self; (void)item; (void)name; (void)sink; return S_OK;
-}
-static HRESULT WINAPI pw_fo_RenameItems(PW_FileOp* self, void* items, LPCWSTR name) {
-    (void)self; (void)items; (void)name; return S_OK;
-}
-static HRESULT pw_fo_queue(PW_FileOp* self, int kind, PW_IShellItem* item,
-                           PW_IShellItem* folder, LPCWSTR name) {
-    if (!item || self->op_count >= 64) return S_OK;
-    LPWSTR s = NULL, d = NULL;
-    HRESULT hs = item->lpVtbl->GetDisplayName(item, PW_SIGDN_FILESYSPATH, &s);
-    HRESULT hd = folder ? folder->lpVtbl->GetDisplayName(folder, PW_SIGDN_FILESYSPATH, &d) : S_OK;
-    if (SUCCEEDED(hs) && s && (kind == 3 || (SUCCEEDED(hd) && d))) {
-        PW_PendingFileOp* op = &self->ops[self->op_count++];
-        op->kind = kind;
-        wcsncpy(op->src, s, MAX_PATH * 2 - 1);
-        op->src[MAX_PATH * 2 - 1] = 0;
-        if (d) {
-            wcsncpy(op->dst_dir, d, MAX_PATH * 2 - 1);
-            op->dst_dir[MAX_PATH * 2 - 1] = 0;
-        } else {
-            op->dst_dir[0] = 0;
-        }
-        if (name) {
-            wcsncpy(op->new_name, name, MAX_PATH - 1);
-            op->new_name[MAX_PATH - 1] = 0;
-        } else {
-            op->new_name[0] = 0;
-        }
-    }
-    if (s && g_real_CoTaskMemFree) g_real_CoTaskMemFree(s);
-    if (d && g_real_CoTaskMemFree) g_real_CoTaskMemFree(d);
-    return S_OK;
-}
-static HRESULT WINAPI pw_fo_MoveItem(PW_FileOp* self, PW_IShellItem* item, PW_IShellItem* folder, LPCWSTR name, void* sink) {
-    (void)sink; return pw_fo_queue(self, 2, item, folder, name);
-}
-static HRESULT WINAPI pw_fo_MoveItems(PW_FileOp* self, void* items, PW_IShellItem* folder) {
-    (void)self; (void)items; (void)folder; return S_OK;
-}
-static HRESULT WINAPI pw_fo_CopyItem(PW_FileOp* self, PW_IShellItem* item, PW_IShellItem* folder, LPCWSTR name, void* sink) {
-    (void)sink; return pw_fo_queue(self, 1, item, folder, name);
-}
-static HRESULT WINAPI pw_fo_CopyItems(PW_FileOp* self, void* items, PW_IShellItem* folder) {
-    (void)self; (void)items; (void)folder; return S_OK;
-}
-static HRESULT WINAPI pw_fo_DeleteItem(PW_FileOp* self, PW_IShellItem* item, void* sink) {
-    (void)sink; return pw_fo_queue(self, 3, item, NULL, NULL);
-}
-static HRESULT WINAPI pw_fo_DeleteItems(PW_FileOp* self, void* items) {
-    (void)self; (void)items; return S_OK;
-}
-static HRESULT WINAPI pw_fo_NewItem(PW_FileOp* self, PW_IShellItem* folder, DWORD attr, LPCWSTR name, LPCWSTR tpl, void* sink) {
-    (void)self; (void)folder; (void)attr; (void)name; (void)tpl; (void)sink; return S_OK;
-}
-static HRESULT WINAPI pw_fo_PerformOperations(PW_FileOp* self) {
-    for (int i = 0; i < self->op_count; ++i) {
-        PW_PendingFileOp* op = &self->ops[i];
-        if (op->kind == 1 || op->kind == 2) {
-            WCHAR dst[MAX_PATH * 2];
-            const WCHAR* bn = op->new_name[0] ? op->new_name : pw_base_name(op->src);
-            size_t len = wcslen(op->dst_dir);
-            if (len > 0 && (op->dst_dir[len - 1] == L'\\' || op->dst_dir[len - 1] == L'/'))
-                _snwprintf(dst, MAX_PATH * 2 - 1, L"%ls%ls", op->dst_dir, bn);
-            else
-                _snwprintf(dst, MAX_PATH * 2 - 1, L"%ls\\%ls", op->dst_dir, bn);
-            dst[MAX_PATH * 2 - 1] = 0;
-            if (op->kind == 1)
-                pw_copy_recursive(op->src, dst);
-            else
-                MoveFileExW(op->src, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
-        } else if (op->kind == 3) {
-            DeleteFileW(op->src);
-        }
-    }
-    self->op_count = 0;
-    return S_OK;
-}
-static HRESULT WINAPI pw_fo_GetAnyOperationsAborted(PW_FileOp* self, BOOL* aborted) {
-    (void)self;
-    if (aborted) *aborted = FALSE;
-    return S_OK;
-}
-
-static const PW_FileOpVtbl g_pw_fo_vtbl = {
-    pw_fo_QueryInterface, pw_fo_AddRef, pw_fo_Release,
-    pw_fo_Advise, pw_fo_Unadvise, pw_fo_SetOperationFlags,
-    pw_fo_SetProgressMessage, pw_fo_SetProgressDialog,
-    pw_fo_SetProperties, pw_fo_SetOwnerWindow,
-    pw_fo_ApplyPropertiesToItem, pw_fo_ApplyPropertiesToItems,
-    pw_fo_RenameItem, pw_fo_RenameItems,
-    pw_fo_MoveItem, pw_fo_MoveItems,
-    pw_fo_CopyItem, pw_fo_CopyItems,
-    pw_fo_DeleteItem, pw_fo_DeleteItems,
-    pw_fo_NewItem, pw_fo_PerformOperations,
-    pw_fo_GetAnyOperationsAborted
-};
-
-static HRESULT WINAPI hook_CoCreateInstance(const void* rclsid, void* outer,
-                                            DWORD ctx, const void* riid,
-                                            void** ppv) {
-    if (pw_guid_eq(rclsid, &kPW_CLSID_FileOperation)) {
-        PW_FileOp* obj = (PW_FileOp*)calloc(1, sizeof(PW_FileOp));
-        if (!obj) return E_OUTOFMEMORY;
-        obj->lpVtbl = &g_pw_fo_vtbl;
-        obj->ref = 1;
-        HRESULT hr = pw_fo_QueryInterface(obj, riid, ppv);
-        pw_fo_Release(obj);
-        return hr;
-    }
-    return g_real_CoCreateInstance(rclsid, outer, ctx, riid, ppv);
-}
-
-static BOOL WINAPI hook_RoundRect(HDC hdc, int l, int t, int r, int b, int w, int h) {
-    if (r - l < 2 || b - t < 2) return TRUE;
-    if ((w < 2 || h < 2) && g_real_Rectangle) return g_real_Rectangle(hdc, l, t, r, b);
-    return g_real_RoundRect(hdc, l, t, r, b, w, h);
-}
-static BOOL WINAPI hook_Polyline(HDC hdc, const POINT* pts, int cpt) {
-    if (!pts || cpt < 2) return TRUE;
-    return g_real_Polyline(hdc, pts, cpt);
-}
-static BOOL WINAPI hook_Polygon(HDC hdc, const POINT* pts, int cpt) {
-    if (!pts || cpt < 2) return TRUE;
-    return g_real_Polygon(hdc, pts, cpt);
-}
-static BOOL WINAPI hook_PolyPolyline(HDC hdc, const POINT* pts, const DWORD* cnts, DWORD n) {
-    if (!pts || !cnts || n == 0) return TRUE;
-    for (DWORD i = 0; i < n; ++i) {
-        if (cnts[i] < 2) return TRUE;
-    }
-    return g_real_PolyPolyline(hdc, pts, cnts, n);
-}
-static BOOL WINAPI hook_PolyPolygon(HDC hdc, const POINT* pts, const INT* cnts, int n) {
-    if (!pts || !cnts || n <= 0) return TRUE;
-    for (int i = 0; i < n; ++i) {
-        if (cnts[i] < 2) return TRUE;
-    }
-    return g_real_PolyPolygon(hdc, pts, cnts, n);
-}
-
-static void resolve_desktop_compat_procs(void) {
-    if (!g_real_CoCreateInstance) {
-        HMODULE ole = GetModuleHandleA("ole32.dll");
-        if (ole) {
-            g_real_CoCreateInstance = (PFN_CoCreateInstance)(void*)GetProcAddress(ole, "CoCreateInstance");
-            g_real_CoTaskMemFree = (PFN_CoTaskMemFree)(void*)GetProcAddress(ole, "CoTaskMemFree");
-        }
-    }
-    if (!g_real_RoundRect) {
-        HMODULE gdi = GetModuleHandleA("gdi32.dll");
-        if (gdi) {
-            g_real_RoundRect = (PFN_RoundRect)(void*)GetProcAddress(gdi, "RoundRect");
-            g_real_Rectangle = (PFN_Rectangle)(void*)GetProcAddress(gdi, "Rectangle");
-            g_real_Polyline = (PFN_Polyline)(void*)GetProcAddress(gdi, "Polyline");
-            g_real_Polygon = (PFN_Polygon)(void*)GetProcAddress(gdi, "Polygon");
-            g_real_PolyPolyline = (PFN_PolyPolyline)(void*)GetProcAddress(gdi, "PolyPolyline");
-            g_real_PolyPolygon = (PFN_PolyPolygon)(void*)GetProcAddress(gdi, "PolyPolygon");
-        }
-    }
-}
-
 static int patch_module_iat(HMODULE mod) {
     if (!mod) return 0;
-    resolve_desktop_compat_procs();
+    pw_subsys_resolve_procs();
     uint8_t* base = (uint8_t*)mod;
     IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
@@ -876,8 +599,6 @@ static int patch_module_iat(HMODULE mod) {
         const char* dll = (const char*)(base + desc->Name);
         int is_setupapi = (_stricmp(dll, "setupapi.dll") == 0);
         int is_winscard = (_stricmp(dll, "winscard.dll") == 0);
-        int is_ole = (_stricmp(dll, "ole32.dll") == 0 || _stricmp(dll, "combase.dll") == 0);
-        int is_gdi = (_stricmp(dll, "gdi32.dll") == 0);
         int is_kernel =
             (_stricmp(dll, "kernel32.dll") == 0 ||
              _stricmp(dll, "kernelbase.dll") == 0 ||
@@ -886,7 +607,6 @@ static int patch_module_iat(HMODULE mod) {
              _strnicmp(dll, "api-ms-win-core-handle-", 23) == 0 ||
              _strnicmp(dll, "api-ms-win-core-libraryloader-", 30) == 0 ||
              _strnicmp(dll, "api-ms-win-core-processthreads-", 31) == 0);
-        if (!is_kernel && !is_setupapi && !is_winscard && !is_ole && !is_gdi) continue;
         HMODULE setup_mod = is_setupapi ? get_env_shim("PLUGWINE_SETUPAPI_DLL", &g_setupapi_shim) : NULL;
         HMODULE scard_mod = is_winscard ? get_env_shim("PLUGWINE_WINSCARD_DLL", &g_winscard_shim) : NULL;
         IMAGE_THUNK_DATA* orig =
@@ -912,21 +632,21 @@ static int patch_module_iat(HMODULE mod) {
                 else if (strcmp(fn, "CloseHandle") == 0) replacement = (void*)hook_CloseHandle;
                 else if (strcmp(fn, "LoadLibraryA") == 0) replacement = (void*)hook_LoadLibraryA;
                 else if (strcmp(fn, "LoadLibraryW") == 0) replacement = (void*)hook_LoadLibraryW;
+                else if (strcmp(fn, "LoadLibraryExA") == 0) replacement = (void*)hook_LoadLibraryExA;
+                else if (strcmp(fn, "LoadLibraryExW") == 0) replacement = (void*)hook_LoadLibraryExW;
+                else if (strcmp(fn, "GetProcAddress") == 0) replacement = (void*)hook_GetProcAddress;
                 else if (strcmp(fn, "CreateProcessA") == 0) replacement = (void*)hook_CreateProcessA;
                 else if (strcmp(fn, "CreateProcessW") == 0) replacement = (void*)hook_CreateProcessW;
-            } else if (is_ole && g_real_CoCreateInstance) {
-                if (strcmp(fn, "CoCreateInstance") == 0) replacement = (void*)hook_CoCreateInstance;
-            } else if (is_gdi) {
-                if (strcmp(fn, "RoundRect") == 0 && g_real_RoundRect) replacement = (void*)hook_RoundRect;
-                else if (strcmp(fn, "Polyline") == 0 && g_real_Polyline) replacement = (void*)hook_Polyline;
-                else if (strcmp(fn, "Polygon") == 0 && g_real_Polygon) replacement = (void*)hook_Polygon;
-                else if (strcmp(fn, "PolyPolyline") == 0 && g_real_PolyPolyline) replacement = (void*)hook_PolyPolyline;
-                else if (strcmp(fn, "PolyPolygon") == 0 && g_real_PolyPolygon) replacement = (void*)hook_PolyPolygon;
             } else if (is_setupapi && setup_mod) {
-                replacement = (void*)GetProcAddress(setup_mod, fn);
+                replacement = (void*)(g_real_GetProcAddress
+                                          ? g_real_GetProcAddress(setup_mod, fn)
+                                          : GetProcAddress(setup_mod, fn));
             } else if (is_winscard && scard_mod) {
-                replacement = (void*)GetProcAddress(scard_mod, fn);
+                replacement = (void*)(g_real_GetProcAddress
+                                          ? g_real_GetProcAddress(scard_mod, fn)
+                                          : GetProcAddress(scard_mod, fn));
             }
+            if (!replacement) replacement = pw_subsys_lookup_iat(dll, fn);
             if (!replacement) continue;
             DWORD old_prot = 0;
             if (VirtualProtect(&iat->u1.Function, sizeof(void*),
@@ -943,6 +663,14 @@ static int patch_module_iat(HMODULE mod) {
 
 __declspec(dllexport) int WINAPI LongeneInstallHooks(void) {
     return patch_module_iat(GetModuleHandleW(NULL));
+}
+
+__declspec(dllexport) uint32_t WINAPI LongeneSubsysGetMask(void) {
+    return pw_subsys_get_mask();
+}
+
+__declspec(dllexport) uint32_t WINAPI LongeneSubsysGetHits(uint32_t subsys_bit) {
+    return pw_subsys_get_hits(subsys_bit);
 }
 
 __declspec(dllexport) HANDLE WINAPI LongeneOpenDeviceA(const char* path) {
@@ -966,7 +694,9 @@ __declspec(dllexport) BOOL WINAPI LongeneBroadcastDeviceChange(int arrival) {
     if (!u32) u32 = g_real_LoadLibraryA ? g_real_LoadLibraryA("user32.dll") : NULL;
     if (!u32) return FALSE;
     typedef BOOL(WINAPI* PFN_PostMessageW)(HWND, UINT, WPARAM, LPARAM);
-    PFN_PostMessageW pPost = (PFN_PostMessageW)(void*)GetProcAddress(u32, "PostMessageW");
+    PFN_PostMessageW pPost = (PFN_PostMessageW)(void*)(g_real_GetProcAddress
+                                                           ? g_real_GetProcAddress(u32, "PostMessageW")
+                                                           : GetProcAddress(u32, "PostMessageW"));
     if (!pPost) return FALSE;
     return pPost((HWND)(ULONG_PTR)0xffff, 0x0219u, arrival ? 0x8000u : 0x8004u, 0);
 }
@@ -979,35 +709,43 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         g_lock_init = 1;
         HMODULE k32 = GetModuleHandleA("kernel32.dll");
         if (k32) {
+            g_real_GetProcAddress =
+                (PFN_GetProcAddress)(void*)GetProcAddress(k32, "GetProcAddress");
             g_real_CreateFileW =
-                (PFN_CreateFileW)(void*)GetProcAddress(k32, "CreateFileW");
+                (PFN_CreateFileW)(void*)g_real_GetProcAddress(k32, "CreateFileW");
             g_real_CreateFileA =
-                (PFN_CreateFileA)(void*)GetProcAddress(k32, "CreateFileA");
+                (PFN_CreateFileA)(void*)g_real_GetProcAddress(k32, "CreateFileA");
             g_real_DeviceIoControl =
-                (PFN_DeviceIoControl)(void*)GetProcAddress(k32, "DeviceIoControl");
+                (PFN_DeviceIoControl)(void*)g_real_GetProcAddress(k32, "DeviceIoControl");
             g_real_ReadFile =
-                (PFN_ReadFile)(void*)GetProcAddress(k32, "ReadFile");
+                (PFN_ReadFile)(void*)g_real_GetProcAddress(k32, "ReadFile");
             g_real_WriteFile =
-                (PFN_WriteFile)(void*)GetProcAddress(k32, "WriteFile");
+                (PFN_WriteFile)(void*)g_real_GetProcAddress(k32, "WriteFile");
             g_real_CancelIo =
-                (PFN_CancelIo)(void*)GetProcAddress(k32, "CancelIo");
+                (PFN_CancelIo)(void*)g_real_GetProcAddress(k32, "CancelIo");
             g_real_CancelIoEx =
-                (PFN_CancelIoEx)(void*)GetProcAddress(k32, "CancelIoEx");
+                (PFN_CancelIoEx)(void*)g_real_GetProcAddress(k32, "CancelIoEx");
             g_real_GetOverlappedResult =
-                (PFN_GetOverlappedResult)(void*)GetProcAddress(k32, "GetOverlappedResult");
+                (PFN_GetOverlappedResult)(void*)g_real_GetProcAddress(k32, "GetOverlappedResult");
             g_real_CloseHandle =
-                (PFN_CloseHandle)(void*)GetProcAddress(k32, "CloseHandle");
+                (PFN_CloseHandle)(void*)g_real_GetProcAddress(k32, "CloseHandle");
             g_real_LoadLibraryA =
-                (PFN_LoadLibraryA)(void*)GetProcAddress(k32, "LoadLibraryA");
+                (PFN_LoadLibraryA)(void*)g_real_GetProcAddress(k32, "LoadLibraryA");
             g_real_LoadLibraryW =
-                (PFN_LoadLibraryW)(void*)GetProcAddress(k32, "LoadLibraryW");
+                (PFN_LoadLibraryW)(void*)g_real_GetProcAddress(k32, "LoadLibraryW");
+            g_real_LoadLibraryExA =
+                (PFN_LoadLibraryExA)(void*)g_real_GetProcAddress(k32, "LoadLibraryExA");
+            g_real_LoadLibraryExW =
+                (PFN_LoadLibraryExW)(void*)g_real_GetProcAddress(k32, "LoadLibraryExW");
             g_real_CreateProcessA =
-                (PFN_CreateProcessA)(void*)GetProcAddress(k32, "CreateProcessA");
+                (PFN_CreateProcessA)(void*)g_real_GetProcAddress(k32, "CreateProcessA");
             g_real_CreateProcessW =
-                (PFN_CreateProcessW)(void*)GetProcAddress(k32, "CreateProcessW");
+                (PFN_CreateProcessW)(void*)g_real_GetProcAddress(k32, "CreateProcessW");
         }
+        pw_subsys_init(g_real_GetProcAddress);
         patch_module_iat(GetModuleHandleW(NULL));
     } else if (reason == DLL_PROCESS_DETACH) {
+        pw_subsys_shutdown();
         if (g_sock != INVALID_SOCKET) {
             closesocket(g_sock);
             g_sock = INVALID_SOCKET;

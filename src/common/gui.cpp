@@ -13,6 +13,7 @@
 #include "longene/service_shim.hpp"
 #include "longene/software_dongle.hpp"
 #include "longene/store.hpp"
+#include "longene/subsystems.hpp"
 #include "longene/synthetic.hpp"
 #include "longene/tiers.hpp"
 #include "longene/trace.hpp"
@@ -782,6 +783,7 @@ const char* kGuiHtml = R"HTML(<!doctype html>
         <button id="tab-drivers" class="tab" type="button" role="tab">Driver File</button>
         <button id="tab-bottles" class="tab" type="button" role="tab">App Bottles</button>
         <button id="tab-msix" class="tab" type="button" role="tab">MSIX / AppX</button>
+        <button id="tab-subsystems" class="tab" type="button" role="tab">Subsystems</button>
       </div>
 
       <div id="pane-services">
@@ -827,6 +829,12 @@ const char* kGuiHtml = R"HTML(<!doctype html>
           <input id="msix-input" type="file" style="display:none" accept=".msix,.appx,.zip">
         </div>
         <div id="msix-feedback" class="feedback" style="margin-top:10px;"></div>
+      </div>
+
+      <div id="pane-subsystems" style="display:none;">
+        <p class="card-desc" style="margin-bottom:10px;">Modular Windows 10/11 user-space subsystem translators (WinRT, Shell IFileOperation, DWM/Dark Mode, GDI dibdrv, AppModel/MSIX, Terminal Services, WebView2, Hardware IPC) — runs natively under Wine without a KVM VM.</p>
+        <div id="subsystems-list" class="list"></div>
+        <div id="subsystems-feedback" class="feedback" style="margin-top:10px;"></div>
       </div>
     </section>
 
@@ -1232,16 +1240,38 @@ $('btn-scan-lan').addEventListener('click', async () => {
 });
 
 function setSetupTab(active) {
-  for (const t of ['services', 'drivers', 'bottles', 'msix']) {
+  for (const t of ['services', 'drivers', 'bottles', 'msix', 'subsystems']) {
     $('tab-' + t).classList.toggle('active', t === active);
     $('pane-' + t).style.display = (t === active) ? 'block' : 'none';
   }
   if (active === 'bottles') refreshBottles();
+  if (active === 'subsystems') refreshSubsystems();
 }
 $('tab-services').addEventListener('click', () => setSetupTab('services'));
 $('tab-drivers').addEventListener('click', () => setSetupTab('drivers'));
 $('tab-bottles').addEventListener('click', () => setSetupTab('bottles'));
 $('tab-msix').addEventListener('click', () => setSetupTab('msix'));
+$('tab-subsystems').addEventListener('click', () => setSetupTab('subsystems'));
+
+async function refreshSubsystems() {
+  try {
+    const r = await api('/api/subsystems');
+    const el = $('subsystems-list');
+    if (!el) return;
+    el.innerHTML = (r.subsystems || []).map(s =>
+      `<div class="row-item"><div><div class="title">${s.name} <code>${s.id}</code></div>` +
+      `<div class="sub">${s.unblocks}</div></div>` +
+      `<button class="${s.enabled ? 'primary' : 'secondary'} sm" onclick="toggleSubsystem('${s.id}',${s.enabled ? 0 : 1})">${s.enabled ? 'Active' : 'Disabled'}</button></div>`
+    ).join('');
+  } catch (e) {}
+}
+
+async function toggleSubsystem(id, enabled) {
+  const r = await api('/api/subsystems/toggle?id=' + encodeURIComponent(id) + '&enabled=' + enabled, { method: 'POST' });
+  showFeedback($('subsystems-feedback'), r.message, r.ok ? 'ok' : 'err');
+  refreshSubsystems();
+}
+window.toggleSubsystem = toggleSubsystem;
 
 async function refreshBottles() {
   try {
@@ -2102,6 +2132,39 @@ void GuiServer::handle_client(int fd) {
                   std::string("{\"ok\":") + (r.ok ? "true" : "false") +
                       ",\"saved_app_id\":\"" + json_escape(r.saved_app_id) +
                       "\",\"message\":\"" + json_escape(r.message) + "\"}");
+        return;
+    }
+
+    if (method == "GET" && path == "/api/subsystems") {
+        auto items = list_subsystems();
+        std::ostringstream j;
+        j << "{\"env\":\"" << json_escape(build_plugwine_subsys_env()) << "\",\"subsystems\":[";
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (i) j << ",";
+            j << "{\"id\":\"" << json_escape(items[i].id) << "\","
+              << "\"name\":\"" << json_escape(items[i].name) << "\","
+              << "\"layer\":\"" << json_escape(items[i].layer) << "\","
+              << "\"enabled\":" << (items[i].enabled ? "true" : "false") << ","
+              << "\"unblocks\":\"" << json_escape(items[i].unblocks) << "\"}";
+        }
+        j << "]}";
+        send_http(fd, 200, "OK", "application/json", j.str());
+        return;
+    }
+
+    if (method == "POST" && path == "/api/subsystems/toggle") {
+        std::string id = query_param(query, "id");
+        bool en = query_param(query, "enabled") != "0";
+        bool ok = set_subsystem_enabled(id, en);
+        send_http(fd, 200, "OK", "application/json",
+                  std::string("{\"ok\":") + (ok ? "true" : "false") +
+                      ",\"env\":\"" + json_escape(build_plugwine_subsys_env()) +
+                      "\",\"message\":\"" +
+                      json_escape(ok ? (std::string(en ? "Enabled '" : "Disabled '") + id +
+                                        "' subsystem translator (PLUGWINE_SUBSYS=" +
+                                        build_plugwine_subsys_env() + ").")
+                                     : ("Unknown subsystem: " + id)) +
+                      "\"}");
         return;
     }
 

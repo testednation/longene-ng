@@ -22,6 +22,7 @@
 #include "longene/usb.hpp"
 #include "longene/usb_setup.hpp"
 #include "longene/pe.hpp"
+#include "longene/subsystems.hpp"
 #include "longene/trace.hpp"
 #include "longene/version.hpp"
 #include "longene/webview2.hpp"
@@ -57,6 +58,7 @@ static void usage() {
         << "  longenectl fix-usb [--dry-run]     1-click USB dongle & serial udev permissions fix\n"
         << "  longenectl install-pcscd [--dry-run]  install Smart Card (CCID/winscard) support\n"
         << "  longenectl bottle [list|recipes|create|install|remove]  isolated per-app Wine bottles & CrossTie-style recipes\n"
+        << "  longenectl subsystems [list|enable|disable|audit <app.exe>]  Windows 10/11 subsystem translation layers\n"
         << "  longenectl webview2 [status|setup] [--prefix <dir>] [--cab <file>]  fix black WebView2 login screens\n"
         << "  longenectl msix [inspect|unpack] <file.msix> [--out <dir>] [--save]  safely unpack .msix/.appx apps\n"
         << "  longenectl apps [list|add|remove|shortcut]  manage saved 1-click Windows apps\n"
@@ -972,6 +974,49 @@ static int cmd_msix(int argc, char** argv) {
     return 2;
 }
 
+static int cmd_subsystems(int argc, char** argv) {
+    std::string sub = argc > 2 ? argv[2] : "list";
+    if (sub == "list" || sub == "status") {
+        auto items = list_subsystems();
+        std::cout << "PlugWine Windows Subsystem Translation Layers (PLUGWINE_SUBSYS="
+                  << build_plugwine_subsys_env() << "):\n";
+        for (const auto& s : items) {
+            std::cout << "  [" << (s.enabled ? "ON " : "OFF") << "] " << s.id
+                      << " — " << s.name << " (" << s.layer << ")\n"
+                      << "        Unblocks: " << s.unblocks << "\n";
+        }
+        return 0;
+    }
+    if ((sub == "enable" || sub == "disable") && argc >= 4) {
+        bool en = (sub == "enable");
+        if (!set_subsystem_enabled(argv[3], en)) {
+            std::cout << "Unknown subsystem id: " << argv[3]
+                      << " (valid: winrt, shell, dwm, gdi, appmodel, wts, webview2, hardware, all)\n";
+            return 1;
+        }
+        std::cout << (en ? "Enabled" : "Disabled") << " subsystem translator '" << argv[3]
+                  << "' (PLUGWINE_SUBSYS=" << build_plugwine_subsys_env() << ").\n";
+        return 0;
+    }
+    if (sub == "audit" && argc >= 4) {
+        auto rep = audit_subsystems_for_pe(argv[3]);
+        std::cout << rep.summary << "\n";
+        if (!rep.matched_dlls.empty()) {
+            std::cout << "  Matched PE import DLLs: ";
+            for (size_t i = 0; i < rep.matched_dlls.size(); ++i) {
+                if (i) std::cout << ", ";
+                std::cout << rep.matched_dlls[i];
+            }
+            std::cout << "\n";
+        }
+        return rep.ok ? 0 : 1;
+    }
+    std::cout << "Usage: longenectl subsystems list\n"
+              << "       longenectl subsystems enable|disable <winrt|shell|dwm|gdi|appmodel|wts|webview2|hardware|all>\n"
+              << "       longenectl subsystems audit <app.exe>\n";
+    return 2;
+}
+
 static int cmd_vm(int argc, char** argv) {
     std::string mode = argc > 2 ? argv[2] : "check";
     if (mode == "check") {
@@ -1211,6 +1256,7 @@ int main(int argc, char** argv) {
     if (cmd == "fix-usb") return cmd_fix_usb(argc, argv);
     if (cmd == "install-pcscd") return cmd_install_pcscd(argc, argv);
     if (cmd == "bottle" || cmd == "bottles") return cmd_bottle(argc, argv);
+    if (cmd == "subsystems" || cmd == "subsystem") return cmd_subsystems(argc, argv);
     if (cmd == "webview2") return cmd_webview2(argc, argv);
     if (cmd == "msix") return cmd_msix(argc, argv);
     if (cmd == "apps") return cmd_apps(argc, argv);
@@ -1474,6 +1520,8 @@ int main(int argc, char** argv) {
             command += " WINEARCH=" + quote(wine_arch);
         for (const auto& [ek, ev] : webview2_launch_env(wine_prefix))
             command += " " + ek + "=" + quote(ev);
+        if (!std::getenv("PLUGWINE_SUBSYS"))
+            command += " PLUGWINE_SUBSYS=" + quote(build_plugwine_subsys_env());
         if (!setupapi_win_path.empty())
             command += " PLUGWINE_SETUPAPI_DLL=" + quote(setupapi_win_path);
         if (!winscard_win_path.empty())
