@@ -86,11 +86,11 @@ int run_argv_logged(const std::vector<std::string>& argv,
 
 std::string default_portable_wine_url() {
 #if defined(__i386__)
-    return "https://github.com/Kron4ek/Wine-Builds/releases/download/9.22/"
-           "wine-9.22-x86.tar.xz";
+    return "https://github.com/Kron4ek/Wine-Builds/releases/download/11.23/"
+           "wine-11.23-x86.tar.xz";
 #else
-    return "https://github.com/Kron4ek/Wine-Builds/releases/download/9.22/"
-           "wine-9.22-amd64-wow64.tar.xz";
+    return "https://github.com/Kron4ek/Wine-Builds/releases/download/11.23/"
+           "wine-11.23-amd64-wow64.tar.xz";
 #endif
 }
 

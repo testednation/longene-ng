@@ -152,6 +152,8 @@ void test_v42_crossover_gaps() {
         auto env = webview2_launch_env(pfx);
         assert(env.count("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") == 1);
         assert(env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"].find("--no-sandbox") != std::string::npos);
+        assert(env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"].find("--disable-gpu-compositing") != std::string::npos);
+        assert(env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"].find("--in-process-gpu") == std::string::npos);
         assert(env.count("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER") == 1);
         assert(env["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"].find("WebView2Fixed") != std::string::npos);
 

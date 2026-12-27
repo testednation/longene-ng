@@ -15,8 +15,7 @@ namespace longene {
 namespace {
 
 constexpr const char* kChromiumWineArgs =
-    "--no-sandbox --disable-gpu --disable-gpu-sandbox "
-    "--disable-software-rasterizer --in-process-gpu";
+    "--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox";
 
 std::string win_escape_reg(const std::string& s) {
     std::string out;

@@ -31,6 +31,7 @@ void test_wine_installer() {
     assert(plan.system_cmd.size() >= 4 && plan.system_cmd[0] == "pkexec" &&
            plan.system_cmd[1] == "apt-get");
     assert(!plan.portable_url.empty());
+    assert(plan.portable_url.find("11.23") != std::string::npos);
 
     // 2. Fedora dnf without pkexec -> falls back to sudo.
     auto fake_dnf = base / "bin-dnf";
