@@ -1564,8 +1564,11 @@ typedef struct {
     HRESULT(WINAPI* QueryInterface)(void*, const void*, void**);
     ULONG(WINAPI* AddRef)(void*);
     ULONG(WINAPI* Release)(void*);
-    void* slot[27]; /* slots 3..29 */
-    HRESULT(WINAPI* CapturePreview)(PW_ICoreWebView2*, int, void*, void*); /* slot 30 */
+    void* slot3_get_Settings;                                                /* slot 3 */
+    HRESULT(WINAPI* get_Source)(PW_ICoreWebView2*, LPWSTR*);                 /* slot 4 */
+    HRESULT(WINAPI* Navigate)(PW_ICoreWebView2*, LPCWSTR);                   /* slot 5 */
+    void* slot[24];                                                          /* slots 6..29 */
+    HRESULT(WINAPI* CapturePreview)(PW_ICoreWebView2*, int, void*, void*);   /* slot 30 */
 } PW_ICoreWebView2Vtbl;
 struct PW_ICoreWebView2 { const PW_ICoreWebView2Vtbl* lpVtbl; };
 
@@ -1577,7 +1580,8 @@ typedef struct {
     HRESULT(WINAPI* get_IsVisible)(PW_ICoreWebView2Controller*, BOOL*);  /* slot 3 */
     HRESULT(WINAPI* put_IsVisible)(PW_ICoreWebView2Controller*, BOOL);   /* slot 4 */
     HRESULT(WINAPI* get_Bounds)(PW_ICoreWebView2Controller*, RECT*);     /* slot 5 */
-    void* slot[19]; /* slots 6..24 */
+    HRESULT(WINAPI* put_Bounds)(PW_ICoreWebView2Controller*, RECT);      /* slot 6 */
+    void* slot[18]; /* slots 7..24 */
     HRESULT(WINAPI* get_CoreWebView2)(PW_ICoreWebView2Controller*, PW_ICoreWebView2**); /* slot 25 */
 } PW_ICoreWebView2ControllerVtbl;
 struct PW_ICoreWebView2Controller { const PW_ICoreWebView2ControllerVtbl* lpVtbl; };
@@ -1613,7 +1617,10 @@ typedef int(WINAPI* PFN_GdipCreateHBITMAPFromBitmap)(void*, HBITMAP*, DWORD);
 typedef int(WINAPI* PFN_GdipDisposeImage)(void*);
 
 typedef HDC(WINAPI* PFN_GetDC)(HWND);
+typedef HDC(WINAPI* PFN_GetDCEx)(HWND, HRGN, DWORD);
 typedef int(WINAPI* PFN_ReleaseDC)(HWND, HDC);
+typedef BOOL(WINAPI* PFN_GetClientRect)(HWND, LPRECT);
+typedef BOOL(WINAPI* PFN_IsWindowVisible)(HWND);
 typedef UINT_PTR(WINAPI* PFN_SetTimer)(HWND, UINT_PTR, UINT, TIMERPROC);
 typedef BOOL(WINAPI* PFN_KillTimer)(HWND, UINT_PTR);
 typedef LONG_PTR(WINAPI* PFN_SetWindowLongPtrW)(HWND, int, LONG_PTR);
@@ -1638,9 +1645,22 @@ static PFN_GdipCreateHBITMAPFromBitmap g_gp_CreateHBITMAPFromBitmap = NULL;
 static PFN_GdipDisposeImage g_gp_DisposeImage = NULL;
 static ULONG_PTR g_gp_token = 0;
 static int g_gp_inited = 0;
+static int g_wv2_debug = -1;
+
+static int pw_wv2_dbg_on(void) {
+    if (g_wv2_debug < 0) {
+        char buf[16] = {0};
+        DWORD n = GetEnvironmentVariableA("PLUGWINE_WV2_DEBUG", buf, sizeof(buf));
+        g_wv2_debug = (n > 0 && buf[0] != '0') ? 1 : 0;
+    }
+    return g_wv2_debug;
+}
 
 static PFN_GetDC g_u32_GetDC = NULL;
+static PFN_GetDCEx g_u32_GetDCEx = NULL;
 static PFN_ReleaseDC g_u32_ReleaseDC = NULL;
+static PFN_GetClientRect g_u32_GetClientRect = NULL;
+static PFN_IsWindowVisible g_u32_IsWindowVisible = NULL;
 static PFN_SetTimer g_u32_SetTimer = NULL;
 static PFN_KillTimer g_u32_KillTimer = NULL;
 static PFN_SetWindowLongPtrW g_u32_SetWindowLongPtrW = NULL;
@@ -1666,11 +1686,14 @@ typedef struct {
     WNDPROC orig_proc;
     PW_ICoreWebView2Controller* ctrl;
     PW_ICoreWebView2* wv;
+    PW_ICoreWebView2* prev_wv;
+    int prev_ticks;
     HBITMAP bmp;
     int bmp_w;
     int bmp_h;
     RECT bounds;
     int capturing;
+    int frame_count;
 } PW_Wv2Slot;
 
 static PW_Wv2Slot g_wv2_slots[PW_WV2_MAX_SLOTS];
@@ -1696,7 +1719,10 @@ static void pw_wv2_ensure_gdiplus(void) {
     HMODULE u32 = GetModuleHandleA("user32.dll");
     if (u32) {
         g_u32_GetDC = (PFN_GetDC)(void*)raw_proc(u32, "GetDC");
+        g_u32_GetDCEx = (PFN_GetDCEx)(void*)raw_proc(u32, "GetDCEx");
         g_u32_ReleaseDC = (PFN_ReleaseDC)(void*)raw_proc(u32, "ReleaseDC");
+        g_u32_GetClientRect = (PFN_GetClientRect)(void*)raw_proc(u32, "GetClientRect");
+        g_u32_IsWindowVisible = (PFN_IsWindowVisible)(void*)raw_proc(u32, "IsWindowVisible");
         g_u32_SetTimer = (PFN_SetTimer)(void*)raw_proc(u32, "SetTimer");
         g_u32_KillTimer = (PFN_KillTimer)(void*)raw_proc(u32, "KillTimer");
         g_u32_SetWindowLongPtrW = (PFN_SetWindowLongPtrW)(void*)raw_proc(u32, "SetWindowLongPtrW");
@@ -1738,28 +1764,48 @@ static PW_Wv2Slot* pw_wv2_find_slot(HWND hwnd) {
 
 static void pw_wv2_blit_slot(PW_Wv2Slot* s) {
     if (!s || !s->used || !s->bmp || !s->hwnd) return;
-    if (!g_u32_GetDC || !g_u32_ReleaseDC || !g_gdi_CreateCompatibleDC ||
+    if ((!g_u32_GetDCEx && !g_u32_GetDC) || !g_u32_ReleaseDC || !g_gdi_CreateCompatibleDC ||
         !g_gdi_SelectObject || !g_gdi_BitBlt || !g_gdi_DeleteDC) return;
     int bw = s->bounds.right - s->bounds.left;
     int bh = s->bounds.bottom - s->bounds.top;
     int w = (bw > 0 && bw < s->bmp_w) ? bw : s->bmp_w;
     int h = (bh > 0 && bh < s->bmp_h) ? bh : s->bmp_h;
     if (w <= 0 || h <= 0) return;
-    HDC hdc = g_u32_GetDC(s->hwnd);
+    /* Use GetDCEx WITHOUT DCX_CLIPCHILDREN so hosts with WS_CLIPCHILDREN
+     * (such as MFC CView / CWnd in SOLIDWORKS IM) still paint into the child
+     * Chrome_WidgetWin_0 area instead of clipping all pixels away. */
+    HDC hdc = g_u32_GetDCEx
+                  ? g_u32_GetDCEx(s->hwnd, NULL, DCX_CACHE | DCX_CLIPSIBLINGS)
+                  : g_u32_GetDC(s->hwnd);
     if (!hdc) return;
     HDC mem = g_gdi_CreateCompatibleDC(hdc);
     if (mem) {
         HGDIOBJ old = g_gdi_SelectObject(mem, s->bmp);
-        g_gdi_BitBlt(hdc, s->bounds.left, s->bounds.top, w, h, mem, 0, 0, SRCCOPY);
+        BOOL ok = g_gdi_BitBlt(hdc, s->bounds.left, s->bounds.top, w, h, mem, 0, 0, SRCCOPY);
+        if (pw_wv2_dbg_on() && s->frame_count <= 5) {
+            fprintf(stderr, "[pw-wv2] blit hwnd=%p rect=(%ld,%ld)-(%ld,%ld) bmp=%dx%d ok=%d\n",
+                    (void*)s->hwnd, s->bounds.left, s->bounds.top,
+                    s->bounds.right, s->bounds.bottom, s->bmp_w, s->bmp_h, (int)ok);
+            fflush(stderr);
+        }
         g_gdi_SelectObject(mem, old);
         g_gdi_DeleteDC(mem);
     }
     g_u32_ReleaseDC(s->hwnd, hdc);
 }
 
-/* CapturePreview completion handler */
+/* CapturePreview completion handler:
+ * ICoreWebView2CapturePreviewCompletedHandler::Invoke takes ONLY (this, HRESULT) —
+ * critical on 32-bit x86 __stdcall where a 3-arg signature corrupts ESP by 4 bytes! */
 typedef struct {
-    const PW_Wv2HandlerVtbl* lpVtbl;
+    HRESULT(WINAPI* QueryInterface)(void*, const void*, void**);
+    ULONG(WINAPI* AddRef)(void*);
+    ULONG(WINAPI* Release)(void*);
+    HRESULT(WINAPI* Invoke)(void*, HRESULT);
+} PW_Wv2CapHandlerVtbl;
+
+typedef struct {
+    const PW_Wv2CapHandlerVtbl* lpVtbl;
     LONG ref;
     HWND hwnd;
     PW_IStream* stm;
@@ -1781,8 +1827,7 @@ static ULONG WINAPI pw_cap_Release(void* self) {
     }
     return r;
 }
-static HRESULT WINAPI pw_cap_Invoke(void* self, HRESULT hr, void* unused) {
-    (void)unused;
+static HRESULT WINAPI pw_cap_Invoke(void* self, HRESULT hr) {
     PW_Wv2CapDone* o = (PW_Wv2CapDone*)self;
     PW_Wv2Slot* s = pw_wv2_find_slot(o->hwnd);
     if (!s) return S_OK;
@@ -1791,6 +1836,14 @@ static HRESULT WINAPI pw_cap_Invoke(void* self, HRESULT hr, void* unused) {
         g_gp_CreateHBITMAPFromBitmap && g_gdi_GetObjectW && g_gdi_DeleteObject) {
         LARGE_INTEGER zero;
         zero.QuadPart = 0;
+        if (pw_wv2_dbg_on() && s->frame_count < 3) {
+            ULARGE_INTEGER end_pos;
+            end_pos.QuadPart = 0;
+            o->stm->lpVtbl->Seek(o->stm, zero, 2 /* STREAM_SEEK_END */, &end_pos);
+            fprintf(stderr, "[pw-wv2] cap_Invoke ok hwnd=%p frame=%d png_bytes=%lu\n",
+                    (void*)s->hwnd, s->frame_count + 1, (unsigned long)end_pos.QuadPart);
+            fflush(stderr);
+        }
         o->stm->lpVtbl->Seek(o->stm, zero, 0 /* STREAM_SEEK_SET */, NULL);
         void* gp_bmp = NULL;
         if (g_gp_CreateBitmapFromStream(o->stm, &gp_bmp) == 0 && gp_bmp) {
@@ -1803,26 +1856,75 @@ static HRESULT WINAPI pw_cap_Invoke(void* self, HRESULT hr, void* unused) {
                 s->bmp = hbm;
                 s->bmp_w = bm.bmWidth;
                 s->bmp_h = bm.bmHeight;
+                s->frame_count++;
                 record_hit(6);
                 if (g_u32_EnumChildWindows) g_u32_EnumChildWindows(s->hwnd, pw_wv2_hide_d3d_cb, 0);
                 pw_wv2_blit_slot(s);
             }
             if (g_gp_DisposeImage) g_gp_DisposeImage(gp_bmp);
         }
+    } else if (pw_wv2_dbg_on()) {
+        fprintf(stderr, "[pw-wv2] cap_Invoke failed hr=0x%08lx\n", (unsigned long)hr);
+        fflush(stderr);
     }
     return S_OK;
 }
-static const PW_Wv2HandlerVtbl g_pw_cap_vtbl = {
+static const PW_Wv2CapHandlerVtbl g_pw_cap_vtbl = {
     pw_cap_QI, pw_cap_AddRef, pw_cap_Release, pw_cap_Invoke
 };
 
+static void pw_wv2_poll_prev_handoff(PW_Wv2Slot* s) {
+    if (!s || !s->prev_wv || !s->wv) return;
+    LPWSTR old_uri = NULL;
+    LPWSTR cur_uri = NULL;
+    s->prev_wv->lpVtbl->get_Source(s->prev_wv, &old_uri);
+    s->wv->lpVtbl->get_Source(s->wv, &cur_uri);
+    int cur_is_blank = (!cur_uri || !cur_uri[0] || _wcsicmp(cur_uri, L"about:blank") == 0);
+    int old_is_real = (old_uri && old_uri[0] && _wcsicmp(old_uri, L"about:blank") != 0);
+    if (!cur_is_blank) {
+        /* Replacement controller already navigated on its own; drop prev_wv. */
+        s->prev_wv->lpVtbl->Release(s->prev_wv);
+        s->prev_wv = NULL;
+        s->prev_ticks = 0;
+    } else if (old_is_real) {
+        HRESULT nhr = s->wv->lpVtbl->Navigate(s->wv, old_uri);
+        if (pw_wv2_dbg_on()) {
+            fprintf(stderr, "[pw-wv2] handed off async nav %ls -> new wv hr=0x%08lx\n",
+                    old_uri, (unsigned long)nhr);
+            fflush(stderr);
+        }
+        s->prev_wv->lpVtbl->Release(s->prev_wv);
+        s->prev_wv = NULL;
+        s->prev_ticks = 0;
+    } else if (++s->prev_ticks >= 25) { /* 5s max wait */
+        s->prev_wv->lpVtbl->Release(s->prev_wv);
+        s->prev_wv = NULL;
+        s->prev_ticks = 0;
+    }
+    if (old_uri && g_real_CoTaskMemFree) g_real_CoTaskMemFree(old_uri);
+    if (cur_uri && g_real_CoTaskMemFree) g_real_CoTaskMemFree(cur_uri);
+}
+
 static void pw_wv2_trigger_capture(PW_Wv2Slot* s) {
-    if (!s || !s->used || !s->wv || !s->ctrl || s->capturing) return;
+    if (!s || !s->used || !s->wv || !s->ctrl) return;
+    if (s->prev_wv) pw_wv2_poll_prev_handoff(s);
+    if (s->capturing) return;
     if (!g_real_CreateStreamOnHGlobal) return;
+    if (g_u32_IsWindowVisible && !g_u32_IsWindowVisible(s->hwnd)) return;
     BOOL vis = TRUE;
-    if (SUCCEEDED(s->ctrl->lpVtbl->get_IsVisible(s->ctrl, &vis)) && !vis) return;
+    if (SUCCEEDED(s->ctrl->lpVtbl->get_IsVisible(s->ctrl, &vis)) && !vis)
+        s->ctrl->lpVtbl->put_IsVisible(s->ctrl, TRUE);
     RECT b = {0, 0, 0, 0};
     if (SUCCEEDED(s->ctrl->lpVtbl->get_Bounds(s->ctrl, &b))) s->bounds = b;
+    if ((s->bounds.right - s->bounds.left <= 0 || s->bounds.bottom - s->bounds.top <= 0) &&
+        g_u32_GetClientRect) {
+        RECT crc = {0, 0, 0, 0};
+        if (g_u32_GetClientRect(s->hwnd, &crc) &&
+            crc.right - crc.left > 0 && crc.bottom - crc.top > 0) {
+            s->ctrl->lpVtbl->put_Bounds(s->ctrl, crc);
+            s->bounds = crc;
+        }
+    }
     if (s->bounds.right - s->bounds.left <= 0 || s->bounds.bottom - s->bounds.top <= 0) return;
     PW_IStream* stm = NULL;
     if (FAILED(g_real_CreateStreamOnHGlobal(NULL, TRUE, (void**)&stm)) || !stm) return;
@@ -1833,10 +1935,21 @@ static void pw_wv2_trigger_capture(PW_Wv2Slot* s) {
     cb->hwnd = s->hwnd;
     cb->stm = stm;
     s->capturing = 1;
-    if (FAILED(s->wv->lpVtbl->CapturePreview(s->wv, 0 /* PNG */, stm, cb))) {
+    HRESULT hr = s->wv->lpVtbl->CapturePreview(s->wv, 0 /* PNG */, stm, cb);
+    if (FAILED(hr)) {
         s->capturing = 0;
-        pw_cap_Release(cb);
+        if (pw_wv2_dbg_on()) {
+            fprintf(stderr, "[pw-wv2] CapturePreview call failed hr=0x%08lx\n", (unsigned long)hr);
+            fflush(stderr);
+        }
     }
+    pw_cap_Release(cb);
+}
+
+static void CALLBACK pw_wv2_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD now) {
+    (void)msg; (void)id; (void)now;
+    PW_Wv2Slot* s = pw_wv2_find_slot(hwnd);
+    if (s) pw_wv2_trigger_capture(s);
 }
 
 static LRESULT CALLBACK pw_wv2_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1852,6 +1965,7 @@ static LRESULT CALLBACK pw_wv2_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPA
         if (g_u32_SetWindowLongPtrW && orig)
             g_u32_SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
         if (s->bmp && g_gdi_DeleteObject) g_gdi_DeleteObject(s->bmp);
+        if (s->prev_wv) s->prev_wv->lpVtbl->Release(s->prev_wv);
         if (s->wv) s->wv->lpVtbl->Release(s->wv);
         if (s->ctrl) s->ctrl->lpVtbl->Release(s->ctrl);
         memset(s, 0, sizeof(*s));
@@ -1887,14 +2001,85 @@ static void pw_wv2_attach_controller(HWND parent_hwnd, PW_ICoreWebView2Controlle
             s->orig_proc = (WNDPROC)(ULONG_PTR)g_u32_SetWindowLongPtrW(
                 parent_hwnd, GWLP_WNDPROC, (LONG_PTR)pw_wv2_subclass_proc);
     } else {
-        if (s->wv) s->wv->lpVtbl->Release(s->wv);
+        /* Stash previous ICoreWebView2 briefly so any in-flight async Navigate()
+         * started right before the replacement controller completed gets handed off
+         * instead of leaving the new controller stuck on about:blank. */
+        if (s->prev_wv) s->prev_wv->lpVtbl->Release(s->prev_wv);
+        s->prev_wv = s->wv; /* transfer ref */
+        s->prev_ticks = 0;
+        s->wv = NULL;
         if (s->ctrl) s->ctrl->lpVtbl->Release(s->ctrl);
+        s->capturing = 0;
+        s->frame_count = 0;
     }
     ctrl->lpVtbl->AddRef(ctrl);
     s->ctrl = ctrl;
     s->wv = wv;
+    if (s->prev_wv) pw_wv2_poll_prev_handoff(s);
     record_hit(6);
-    if (g_u32_SetTimer) g_u32_SetTimer(parent_hwnd, PW_WV2_TIMER_ID, 200, NULL);
+    if (pw_wv2_dbg_on()) {
+        fprintf(stderr, "[pw-wv2] attach_controller hwnd=%p ctrl=%p wv=%p orig_proc=%p\n",
+                (void*)parent_hwnd, (void*)ctrl, (void*)wv, (void*)s->orig_proc);
+        fflush(stderr);
+    }
+    if (g_u32_SetTimer) g_u32_SetTimer(parent_hwnd, PW_WV2_TIMER_ID, 200, pw_wv2_timer_proc);
+}
+
+typedef BOOL(WINAPI* PFN_PeekMessageW)(LPMSG, HWND, UINT, UINT, UINT);
+typedef BOOL(WINAPI* PFN_TranslateMessage)(const MSG*);
+typedef LRESULT(WINAPI* PFN_DispatchMessageW)(const MSG*);
+typedef DWORD(WINAPI* PFN_MsgWaitForMultipleObjects)(DWORD, const HANDLE*, BOOL, DWORD, DWORD);
+typedef void(WINAPI* PFN_PostQuitMessage)(int);
+
+static PFN_PeekMessageW g_u32_PeekMessageW = NULL;
+static PFN_TranslateMessage g_u32_TranslateMessage = NULL;
+static PFN_DispatchMessageW g_u32_DispatchMessageW = NULL;
+static PFN_MsgWaitForMultipleObjects g_u32_MsgWait = NULL;
+static PFN_PostQuitMessage g_u32_PostQuitMessage = NULL;
+static LONG g_wv2_ctrl_pending = 0;
+static LONG g_wv2_ctrl_done = 0;
+static int g_wv2_pumping = 0;
+
+static void pw_wv2_pump_until_ready(volatile LONG* env_done_flag) {
+    if (g_wv2_pumping) return;
+    pw_wv2_ensure_gdiplus();
+    if (!g_u32_PeekMessageW) {
+        HMODULE u32 = GetModuleHandleA("user32.dll");
+        if (u32) {
+            g_u32_PeekMessageW = (PFN_PeekMessageW)(void*)raw_proc(u32, "PeekMessageW");
+            g_u32_TranslateMessage = (PFN_TranslateMessage)(void*)raw_proc(u32, "TranslateMessage");
+            g_u32_DispatchMessageW = (PFN_DispatchMessageW)(void*)raw_proc(u32, "DispatchMessageW");
+            g_u32_MsgWait = (PFN_MsgWaitForMultipleObjects)(void*)raw_proc(u32, "MsgWaitForMultipleObjects");
+            g_u32_PostQuitMessage = (PFN_PostQuitMessage)(void*)raw_proc(u32, "PostQuitMessage");
+        }
+    }
+    if (!g_u32_PeekMessageW || !g_u32_TranslateMessage || !g_u32_DispatchMessageW) return;
+    g_wv2_pumping = 1;
+    DWORD start = GetTickCount();
+    while ((DWORD)(GetTickCount() - start) < 8000u) {
+        if (*env_done_flag && g_wv2_ctrl_pending <= g_wv2_ctrl_done) break;
+        MSG msg;
+        int got = 0;
+        while (g_u32_PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            got = 1;
+            if (msg.message == WM_QUIT) {
+                if (g_u32_PostQuitMessage) g_u32_PostQuitMessage((int)msg.wParam);
+                g_wv2_pumping = 0;
+                return;
+            }
+            g_u32_TranslateMessage(&msg);
+            g_u32_DispatchMessageW(&msg);
+            if (*env_done_flag && g_wv2_ctrl_pending <= g_wv2_ctrl_done) break;
+        }
+        if (*env_done_flag && g_wv2_ctrl_pending <= g_wv2_ctrl_done) break;
+        if (!got) {
+            if (g_u32_MsgWait)
+                g_u32_MsgWait(0, NULL, FALSE, 25, QS_ALLINPUT);
+            else
+                Sleep(15);
+        }
+    }
+    g_wv2_pumping = 0;
 }
 
 /* Controller-created proxy */
@@ -1925,8 +2110,9 @@ static HRESULT WINAPI pw_ctrlp_Invoke(void* self, HRESULT hr, void* ctrl_p) {
     PW_CtrlDoneProxy* p = (PW_CtrlDoneProxy*)self;
     if (SUCCEEDED(hr) && ctrl_p)
         pw_wv2_attach_controller(p->parent_hwnd, (PW_ICoreWebView2Controller*)ctrl_p);
-    if (p->app_handler) return p->app_handler->lpVtbl->Invoke(p->app_handler, hr, ctrl_p);
-    return S_OK;
+    HRESULT ret = p->app_handler ? p->app_handler->lpVtbl->Invoke(p->app_handler, hr, ctrl_p) : S_OK;
+    InterlockedIncrement(&g_wv2_ctrl_done);
+    return ret;
 }
 static const PW_Wv2HandlerVtbl g_pw_ctrlp_vtbl = {
     pw_ctrlp_QI, pw_ctrlp_AddRef, pw_ctrlp_Release, pw_ctrlp_Invoke
@@ -1973,7 +2159,9 @@ static HRESULT WINAPI pw_envw_CreateController(PW_ICoreWebView2Env* self, HWND p
     proxy->parent_hwnd = parent_hwnd;
     proxy->app_handler = (PW_Wv2Handler*)app_handler;
     if (proxy->app_handler) proxy->app_handler->lpVtbl->AddRef(proxy->app_handler);
+    InterlockedIncrement(&g_wv2_ctrl_pending);
     HRESULT hr = w->real_env->lpVtbl->CreateCoreWebView2Controller(w->real_env, parent_hwnd, proxy);
+    if (FAILED(hr)) InterlockedIncrement(&g_wv2_ctrl_done);
     pw_ctrlp_Release(proxy);
     return hr;
 }
@@ -2000,6 +2188,7 @@ typedef struct {
     const PW_Wv2HandlerVtbl* lpVtbl;
     LONG ref;
     PW_Wv2Handler* app_handler;
+    volatile LONG done;
 } PW_EnvDoneProxy;
 
 static HRESULT WINAPI pw_envp_QI(void* self, const void* riid, void** ppv) {
@@ -2020,6 +2209,7 @@ static ULONG WINAPI pw_envp_Release(void* self) {
 }
 static HRESULT WINAPI pw_envp_Invoke(void* self, HRESULT hr, void* env_p) {
     PW_EnvDoneProxy* p = (PW_EnvDoneProxy*)self;
+    HRESULT ret = S_OK;
     if (SUCCEEDED(hr) && env_p && p->app_handler) {
         PW_EnvWrap* wrap = (PW_EnvWrap*)calloc(1, sizeof(PW_EnvWrap));
         if (wrap) {
@@ -2027,12 +2217,15 @@ static HRESULT WINAPI pw_envp_Invoke(void* self, HRESULT hr, void* env_p) {
             wrap->ref = 1;
             wrap->real_env = (PW_ICoreWebView2Env*)env_p;
             wrap->real_env->lpVtbl->AddRef(wrap->real_env);
-            HRESULT r = p->app_handler->lpVtbl->Invoke(p->app_handler, hr, wrap);
+            ret = p->app_handler->lpVtbl->Invoke(p->app_handler, hr, wrap);
             pw_envw_Release(wrap);
-            return r;
+            InterlockedExchange(&p->done, 1);
+            return ret;
         }
     }
-    return p->app_handler ? p->app_handler->lpVtbl->Invoke(p->app_handler, hr, env_p) : S_OK;
+    ret = p->app_handler ? p->app_handler->lpVtbl->Invoke(p->app_handler, hr, env_p) : S_OK;
+    InterlockedExchange(&p->done, 1);
+    return ret;
 }
 static const PW_Wv2HandlerVtbl g_pw_envp_vtbl = {
     pw_envp_QI, pw_envp_AddRef, pw_envp_Release, pw_envp_Invoke
@@ -2051,6 +2244,7 @@ static HRESULT WINAPI hook_CreateCoreWebView2EnvironmentWithOptions(
     proxy->app_handler = (PW_Wv2Handler*)appHandler;
     proxy->app_handler->lpVtbl->AddRef(proxy->app_handler);
     HRESULT hr = g_real_CreateWV2EnvWithOpts(browserFolder, userDataFolder, envOptions, proxy);
+    if (SUCCEEDED(hr)) pw_wv2_pump_until_ready(&proxy->done);
     pw_envp_Release(proxy);
     return hr;
 }
@@ -2066,6 +2260,7 @@ static HRESULT WINAPI hook_CreateCoreWebView2Environment(void* appHandler) {
     proxy->app_handler = (PW_Wv2Handler*)appHandler;
     proxy->app_handler->lpVtbl->AddRef(proxy->app_handler);
     HRESULT hr = g_real_CreateWV2Env(proxy);
+    if (SUCCEEDED(hr)) pw_wv2_pump_until_ready(&proxy->done);
     pw_envp_Release(proxy);
     return hr;
 }

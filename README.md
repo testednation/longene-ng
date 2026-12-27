@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.3.1">Download v4.3.1</a> ·
+  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.3.2">Download v4.3.2</a> ·
   <a href="docs/HOW_TO_USE.md">How to Use</a> ·
   <a href="docs/BEGINNERS.md">Beginner Guide</a> ·
   <a href="docs/WINE_GAPS.md">Wine Gaps Status</a>
@@ -27,13 +27,13 @@
 ## Quick Start (No Terminal Needed)
 
 1. **Universal single-file runner** (any 64-bit Linux distro):
-   Download [`PlugWine-v4.3.1-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.3.1/PlugWine-v4.3.1-x86_64.run), make it executable, and run or double-click it:
+   Download [`PlugWine-v4.3.2-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.3.2/PlugWine-v4.3.2-x86_64.run), make it executable, and run or double-click it:
    ```bash
-   chmod +x PlugWine-v4.3.1-x86_64.run && ./PlugWine-v4.3.1-x86_64.run
+   chmod +x PlugWine-v4.3.2-x86_64.run && ./PlugWine-v4.3.2-x86_64.run
    ```
 2. **Debian / Ubuntu `.deb`** (adds **PlugWine** to your Applications Menu):
    ```bash
-   sudo apt install ./plugwine-v4.3.1-linux-x86_64.deb
+   sudo apt install ./plugwine-v4.3.2-linux-x86_64.deb
    ```
 3. **Terminal / Power Users**:
    ```bash
@@ -118,16 +118,16 @@ No dongle emulation, no licence-response synthesis, no patching out licence chec
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest Release: PlugWine 4.3.1 *(powered by Longene-ng)*
+## Latest Release: PlugWine 4.3.2 *(powered by Longene-ng)*
 
-Released 2026-12-27. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.3.1)
+Released 2026-12-27. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.3.2)
 
 Downloads:
-- [PlugWine-v4.3.1-x86_64.run](https://github.com/testednation/longene-ng/releases/download/v4.3.1/PlugWine-v4.3.1-x86_64.run) *(1-click universal Linux runner)*
-- [plugwine-v4.3.1-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v4.3.1/plugwine-v4.3.1-linux-x86_64.deb)
-- [plugwine-v4.3.1-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.3.1/plugwine-v4.3.1-linux-x86_64.tar.gz)
-- [plugwine-v4.3.1-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.3.1/plugwine-v4.3.1-linux-i386.tar.gz)
-- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.3.1/SHA256SUMS.txt)
+- [PlugWine-v4.3.2-x86_64.run](https://github.com/testednation/longene-ng/releases/download/v4.3.2/PlugWine-v4.3.2-x86_64.run) *(1-click universal Linux runner)*
+- [plugwine-v4.3.2-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v4.3.2/plugwine-v4.3.2-linux-x86_64.deb)
+- [plugwine-v4.3.2-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.3.2/plugwine-v4.3.2-linux-x86_64.tar.gz)
+- [plugwine-v4.3.2-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.3.2/plugwine-v4.3.2-linux-i386.tar.gz)
+- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.3.2/SHA256SUMS.txt)
 
 <!-- latest-release:end -->
 
