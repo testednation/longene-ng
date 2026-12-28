@@ -59,4 +59,17 @@ SubsystemAuditReport audit_subsystems_for_pe(
     const std::filesystem::path& pe_path,
     const std::filesystem::path& config_dir_override = {});
 
+// Parse sibling <exe>.config (<probing privatePath="..."/>) and nested SxS
+// private assembly folders (e.g., Autodesk ODIS\odis.bs.win, ODIS\odis.bs.wx)
+// that Wine's actctx loader ignores, returning safe existing directories.
+std::vector<std::filesystem::path> resolve_exe_probing_paths(
+    const std::filesystem::path& exe_path);
+
+// Build a Windows-formatted semicolon-separated WINEPATH (Z:\...) merging
+// extra directories, auto-resolved <exe>.config probing paths, and existing WINEPATH.
+std::string build_winepath_for_exe(
+    const std::filesystem::path& exe_path,
+    const std::vector<std::filesystem::path>& extra_dirs = {},
+    const std::string& existing_winepath = "");
+
 }  // namespace longene

@@ -30,11 +30,12 @@ std::vector<SubsystemInfo> builtin_catalog() {
             0x01u,
             {"combase.dll", "api-ms-win-core-winrt-l1-1-0.dll"},
             {"RoGetActivationFactory", "RoActivateInstance",
-             "WebAuthenticationCoreManager", "UISettings (IUISettings3)",
-             "ApiInformation", "NetworkInformation",
+             "RoGetParameterizedTypeInstanceIID (RFC 4122 v5 SHA-1 IID synthesis)",
+             "AsyncCausalityTracer", "WebAuthenticationCoreManager",
+             "UISettings (IUISettings3)", "ApiInformation", "NetworkInformation",
              "PlatformDiagnosticsAndUsageDataSettings", "EducationSettings",
              "PlatformTelemetryClient", "Package / ApplicationData / Launcher"},
-            "Edge WebView2, SOLIDWORKS IM, Office/WinUI/MSIX apps calling WinRT factories"
+            "Power BI Desktop, Edge WebView2, SOLIDWORKS IM, Office/WinUI/MSIX WinRT apps"
         },
         {
             "shell",
@@ -63,14 +64,16 @@ std::vector<SubsystemInfo> builtin_catalog() {
         },
         {
             "gdi",
-            "GDI / dibdrv Graphics Guards",
+            "GDI / Direct2D 1.1 / WIC Graphics Guards",
             "in-process-pe",
             true,
             0x08u,
-            {"gdi32.dll"},
+            {"gdi32.dll", "d2d1.dll", "windowscodecs.dll"},
             {"RoundRect (w<2||h<2 -> Rectangle)", "Polyline (<2 pts guard)",
-             "Polygon", "PolyPolyline", "PolyPolygon"},
-            "Prevents Wine win32u dibdrv SIGABRT crashes in Xara & custom-drawn UI toolkits"
+             "Polygon", "PolyPolyline", "PolyPolygon",
+             "ID2D1DeviceContext::CreateColorContext (sRGB fallback)",
+             "IWICPixelFormatInfo::GetColorContext (sRGB Exif fallback)"},
+            "Prevents Wine dibdrv SIGABRT in Xara and Direct2D/WIC color-context crashes in Paint.NET 5"
         },
         {
             "appmodel",
@@ -105,8 +108,8 @@ std::vector<SubsystemInfo> builtin_catalog() {
             {"CreateCoreWebView2Environment(WithOptions) transparent COM wrapper",
              "Live CapturePreview -> gdiplus -> BitBlt presentation bridge (fixes blank Wine WebView2)",
              "AdditionalBrowserArguments (--no-sandbox/--disable-gpu/--disable-software-rasterizer/--disable-direct-composition)",
-             "dcomp=\"\" override + Fixed-Version .cab unpacker"},
-            "SOLIDWORKS Installation Manager, Quicken Classic, Solid Edge, CAD/SaaS WebView2 UIs"
+             "Per-app AppDefaults\\msedgewebview2.exe dcomp=\"\" override + Fixed-Version .cab unpacker"},
+            "SOLIDWORKS IM, Affinity Studio 3.3+, Quicken Classic, Solid Edge, CAD/SaaS WebView2 UIs"
         },
         {
             "hardware",
@@ -347,6 +350,162 @@ SubsystemAuditReport audit_subsystems_for_pe(const fs::path& pe_path,
     }
     rep.summary = os.str();
     return rep;
+}
+
+namespace {
+
+bool is_safe_rel_subdir(const std::string& raw) {
+    if (raw.empty()) return false;
+    if (raw[0] == '/' || raw[0] == '\\') return false;
+    if (raw.size() >= 2 && std::isalpha(static_cast<unsigned char>(raw[0])) && raw[1] == ':')
+        return false;
+    size_t pos = 0;
+    while (pos <= raw.size()) {
+        size_t sep = raw.find_first_of("/\\", pos);
+        std::string part = raw.substr(pos, sep == std::string::npos ? std::string::npos : sep - pos);
+        if (part == "..") return false;
+        if (sep == std::string::npos) break;
+        pos = sep + 1;
+    }
+    return true;
+}
+
+bool dir_has_dll_or_manifest(const fs::path& dir) {
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        std::string ext = to_lower(entry.path().extension().string());
+        if (ext == ".dll" || ext == ".manifest") return true;
+    }
+    return false;
+}
+
+std::string linux_to_wine_path(const fs::path& p) {
+    std::error_code ec;
+    fs::path abs = fs::weakly_canonical(p, ec);
+    std::string s = ec ? p.string() : abs.string();
+    if (s.empty()) return {};
+    std::string out = (s[0] == '/') ? ("Z:" + s) : s;
+    for (char& ch : out)
+        if (ch == '/') ch = '\\';
+    return out;
+}
+
+}  // namespace
+
+std::vector<fs::path> resolve_exe_probing_paths(const fs::path& exe_path) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    if (exe_path.empty()) return out;
+    fs::path abs_exe = fs::weakly_canonical(exe_path, ec);
+    if (ec) abs_exe = exe_path;
+    fs::path exe_dir = abs_exe.parent_path();
+    if (exe_dir.empty() || !fs::is_directory(exe_dir, ec)) return out;
+
+    // Locate sibling <exe>.config (case-insensitive on Linux filesystems).
+    std::string want_cfg = to_lower(abs_exe.filename().string() + ".config");
+    fs::path cfg_path;
+    for (const auto& entry : fs::directory_iterator(exe_dir, fs::directory_options::skip_permission_denied, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        if (to_lower(entry.path().filename().string()) == want_cfg) {
+            cfg_path = entry.path();
+            break;
+        }
+    }
+    if (cfg_path.empty()) return out;
+
+    std::ifstream in(cfg_path, std::ios::binary);
+    if (!in) return out;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    std::string xml = ss.str();
+    std::string xml_low = to_lower(xml);
+
+    std::set<std::string> seen;
+    auto add_dir = [&](const fs::path& d) {
+        std::error_code dec;
+        if (!fs::is_directory(d, dec)) return;
+        fs::path can = fs::weakly_canonical(d, dec);
+        std::string key = dec ? d.string() : can.string();
+        if (seen.insert(key).second) out.push_back(dec ? d : can);
+    };
+
+    size_t pos = 0;
+    while ((pos = xml_low.find("privatepath", pos)) != std::string::npos) {
+        size_t eq = xml.find('=', pos + 11);
+        if (eq == std::string::npos) break;
+        size_t q1 = xml.find_first_of("\"'", eq + 1);
+        if (q1 == std::string::npos) break;
+        char quote = xml[q1];
+        size_t q2 = xml.find(quote, q1 + 1);
+        if (q2 == std::string::npos) break;
+        std::string list = xml.substr(q1 + 1, q2 - (q1 + 1));
+        pos = q2 + 1;
+
+        size_t s = 0;
+        while (s <= list.size()) {
+            size_t semi = list.find(';', s);
+            std::string rel = list.substr(s, semi == std::string::npos ? std::string::npos : semi - s);
+            while (!rel.empty() && std::isspace(static_cast<unsigned char>(rel.front()))) rel.erase(rel.begin());
+            while (!rel.empty() && std::isspace(static_cast<unsigned char>(rel.back()))) rel.pop_back();
+            if (is_safe_rel_subdir(rel)) {
+                std::string norm = rel;
+                for (char& ch : norm)
+                    if (ch == '\\') ch = '/';
+                fs::path sub = exe_dir / norm;
+                if (fs::is_directory(sub, ec)) {
+                    add_dir(sub);
+                    // Also include immediate child SxS private assembly folders
+                    // (e.g., Autodesk ODIS/odis.bs.win & ODIS/odis.bs.wx).
+                    for (const auto& child : fs::directory_iterator(
+                             sub, fs::directory_options::skip_permission_denied, ec)) {
+                        if (child.is_directory(ec) && dir_has_dll_or_manifest(child.path()))
+                            add_dir(child.path());
+                    }
+                }
+            }
+            if (semi == std::string::npos) break;
+            s = semi + 1;
+        }
+    }
+    return out;
+}
+
+std::string build_winepath_for_exe(const fs::path& exe_path,
+                                   const std::vector<fs::path>& extra_dirs,
+                                   const std::string& existing_winepath) {
+    std::vector<std::string> parts;
+    std::set<std::string> seen;
+    auto push_win = [&](const std::string& wp) {
+        if (wp.empty()) return;
+        std::string key = to_lower(wp);
+        if (seen.insert(key).second) parts.push_back(wp);
+    };
+
+    for (const auto& d : extra_dirs) {
+        if (!d.empty()) push_win(linux_to_wine_path(d));
+    }
+    for (const auto& d : resolve_exe_probing_paths(exe_path)) {
+        push_win(linux_to_wine_path(d));
+    }
+    if (!existing_winepath.empty()) {
+        size_t s = 0;
+        while (s <= existing_winepath.size()) {
+            size_t semi = existing_winepath.find(';', s);
+            std::string tok = existing_winepath.substr(
+                s, semi == std::string::npos ? std::string::npos : semi - s);
+            push_win(tok);
+            if (semi == std::string::npos) break;
+            s = semi + 1;
+        }
+    }
+
+    std::ostringstream os;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i) os << ';';
+        os << parts[i];
+    }
+    return os.str();
 }
 
 }  // namespace longene

@@ -146,12 +146,16 @@ static const PW_GUID kPW_IID_INetworkInformationStatics = {
 static const PW_GUID kPW_IID_IConnectionProfile = {
     0x71ba143cu, 0x598eu, 0x49d0u,
     {0x84, 0xeb, 0x8f, 0xeb, 0xae, 0xdc, 0xc1, 0x95}};
+static const PW_GUID kPW_IID_IAsyncCausalityTracerStatics = {
+    0x50850b26u, 0x267eu, 0x451bu,
+    {0xa8, 0x90, 0xab, 0x6a, 0x37, 0x02, 0x45, 0xee}};
 
 typedef void* PW_HSTRING;
 typedef const WCHAR*(WINAPI* PFN_WindowsGetStringRawBuffer)(PW_HSTRING, UINT32*);
 typedef HRESULT(WINAPI* PFN_WindowsCreateString)(const WCHAR*, UINT32, PW_HSTRING*);
 typedef HRESULT(WINAPI* PFN_RoGetActivationFactory)(PW_HSTRING, const void*, void**);
 typedef HRESULT(WINAPI* PFN_RoActivateInstance)(PW_HSTRING, void**);
+typedef HRESULT(WINAPI* PFN_RoGetParameterizedTypeInstanceIID)(UINT32, const WCHAR**, void*, PW_GUID*, void**);
 typedef HRESULT(WINAPI* PFN_CoCreateInstance)(const void*, void*, DWORD, const void*, void**);
 typedef void*(WINAPI* PFN_CoTaskMemAlloc)(SIZE_T);
 typedef void(WINAPI* PFN_CoTaskMemFree)(void*);
@@ -160,6 +164,7 @@ static PFN_WindowsGetStringRawBuffer g_real_WindowsGetStringRawBuffer = NULL;
 static PFN_WindowsCreateString g_real_WindowsCreateString = NULL;
 static PFN_RoGetActivationFactory g_real_RoGetActivationFactory = NULL;
 static PFN_RoActivateInstance g_real_RoActivateInstance = NULL;
+static PFN_RoGetParameterizedTypeInstanceIID g_real_RoGetParameterizedTypeInstanceIID = NULL;
 static PFN_CoCreateInstance g_real_CoCreateInstance = NULL;
 static PFN_CoTaskMemAlloc g_real_CoTaskMemAlloc = NULL;
 static PFN_CoTaskMemFree g_real_CoTaskMemFree = NULL;
@@ -300,6 +305,7 @@ static int pw_is_known_winrt_class(const WCHAR* cls) {
            wcscmp(cls, L"Windows.System.Profile.PlatformDiagnosticsAndUsageDataSettings") == 0 ||
            wcscmp(cls, L"Windows.System.Profile.EducationSettings") == 0 ||
            wcscmp(cls, L"Windows.System.Diagnostics.Telemetry.PlatformTelemetryClient") == 0 ||
+           wcscmp(cls, L"Windows.Foundation.Diagnostics.AsyncCausalityTracer") == 0 ||
            wcscmp(cls, L"Windows.ApplicationModel.Package") == 0 ||
            wcscmp(cls, L"Windows.Storage.ApplicationData") == 0 ||
            wcscmp(cls, L"Windows.System.Launcher") == 0;
@@ -599,6 +605,240 @@ static const PW_WinrtFactoryVtbl g_pw_wf_vtbl = {
     pw_wf_SlotStub, pw_wf_SlotStub, pw_wf_SlotStub
 };
 
+/* --- 1E. Windows.Foundation.Diagnostics.AsyncCausalityTracer (IAsyncCausalityTracerStatics) --- */
+typedef struct PW_AsyncTracer PW_AsyncTracer;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_AsyncTracer*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_AsyncTracer*);
+    ULONG(WINAPI* Release)(PW_AsyncTracer*);
+    HRESULT(WINAPI* GetIids)(PW_AsyncTracer*, ULONG*, void**);
+    HRESULT(WINAPI* GetRuntimeClassName)(PW_AsyncTracer*, PW_HSTRING*);
+    HRESULT(WINAPI* GetTrustLevel)(PW_AsyncTracer*, int*);
+    HRESULT(WINAPI* TraceOperationCreation)(PW_AsyncTracer*, int, int, PW_GUID, uint64_t, PW_HSTRING, uint64_t);
+    HRESULT(WINAPI* TraceOperationCompletion)(PW_AsyncTracer*, int, int, PW_GUID, uint64_t, int);
+    HRESULT(WINAPI* TraceOperationRelation)(PW_AsyncTracer*, int, int, PW_GUID, uint64_t, int);
+    HRESULT(WINAPI* TraceSynchronousWorkStart)(PW_AsyncTracer*, int, int, PW_GUID, uint64_t, int);
+    HRESULT(WINAPI* TraceSynchronousWorkCompletion)(PW_AsyncTracer*, int, int, int);
+    HRESULT(WINAPI* add_TracingStatusChanged)(PW_AsyncTracer*, void*, int64_t*);
+    HRESULT(WINAPI* remove_TracingStatusChanged)(PW_AsyncTracer*, int64_t);
+} PW_AsyncTracerVtbl;
+
+struct PW_AsyncTracer {
+    const PW_AsyncTracerVtbl* lpVtbl;
+    LONG ref;
+};
+
+static ULONG WINAPI pw_at_AddRef(PW_AsyncTracer* s) { return (ULONG)InterlockedIncrement(&s->ref); }
+static ULONG WINAPI pw_at_Release(PW_AsyncTracer* s) {
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) free(s);
+    return r;
+}
+static HRESULT WINAPI pw_at_QueryInterface(PW_AsyncTracer* s, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) ||
+        pw_guid_eq(riid, &kPW_IID_IInspectable) ||
+        pw_guid_eq(riid, &kPW_IID_IAgileObject) ||
+        pw_guid_eq(riid, &kPW_IID_IAsyncCausalityTracerStatics)) {
+        *ppv = s; pw_at_AddRef(s); return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI pw_at_GetIids(PW_AsyncTracer* s, ULONG* c, void** iids) {
+    (void)s; if (c) *c = 0; if (iids) *iids = NULL; return S_OK;
+}
+static HRESULT WINAPI pw_at_GetRuntimeClassName(PW_AsyncTracer* s, PW_HSTRING* n) {
+    (void)s;
+    if (!n) return E_POINTER;
+    *n = NULL;
+    if (g_real_WindowsCreateString) {
+        const WCHAR* cls = L"Windows.Foundation.Diagnostics.AsyncCausalityTracer";
+        return g_real_WindowsCreateString(cls, (UINT32)wcslen(cls), n);
+    }
+    return S_OK;
+}
+static HRESULT WINAPI pw_at_GetTrustLevel(PW_AsyncTracer* s, int* l) {
+    (void)s; if (l) *l = 0; return S_OK;
+}
+static HRESULT WINAPI pw_at_TraceOpCreate(PW_AsyncTracer* s, int tl, int src, PW_GUID pid, uint64_t oid, PW_HSTRING nm, uint64_t rel) {
+    (void)s; (void)tl; (void)src; (void)pid; (void)oid; (void)nm; (void)rel;
+    record_hit(0);
+    return S_OK;
+}
+static HRESULT WINAPI pw_at_TraceOp5(PW_AsyncTracer* s, int tl, int src, PW_GUID pid, uint64_t oid, int st) {
+    (void)s; (void)tl; (void)src; (void)pid; (void)oid; (void)st;
+    record_hit(0);
+    return S_OK;
+}
+static HRESULT WINAPI pw_at_TraceSyncEnd(PW_AsyncTracer* s, int tl, int src, int w) {
+    (void)s; (void)tl; (void)src; (void)w;
+    record_hit(0);
+    return S_OK;
+}
+static HRESULT WINAPI pw_at_AddChanged(PW_AsyncTracer* s, void* h, int64_t* tok) {
+    (void)s; (void)h;
+    record_hit(0);
+    if (tok) *tok = 1;
+    return S_OK;
+}
+static HRESULT WINAPI pw_at_RemoveChanged(PW_AsyncTracer* s, int64_t tok) {
+    (void)s; (void)tok;
+    record_hit(0);
+    return S_OK;
+}
+static const PW_AsyncTracerVtbl g_pw_at_vtbl = {
+    pw_at_QueryInterface, pw_at_AddRef, pw_at_Release,
+    pw_at_GetIids, pw_at_GetRuntimeClassName, pw_at_GetTrustLevel,
+    pw_at_TraceOpCreate, pw_at_TraceOp5, pw_at_TraceOp5,
+    pw_at_TraceOp5, pw_at_TraceSyncEnd,
+    pw_at_AddChanged, pw_at_RemoveChanged
+};
+
+/* --- 1F. Minimal SHA-1 & WinRT RFC 4122 v5 Parameterized IID synthesis --- */
+static uint32_t pw_rol32(uint32_t v, int n) { return (v << n) | (v >> (32 - n)); }
+
+static void pw_sha1_compute(const uint8_t* data, size_t len, uint8_t out[20]) {
+    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu,
+             h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    size_t total = ((len + 9 + 63) / 64) * 64;
+    uint8_t* msg = (uint8_t*)calloc(1, total);
+    if (!msg) { memset(out, 0, 20); return; }
+    if (len) memcpy(msg, data, len);
+    msg[len] = 0x80u;
+    uint64_t bits = (uint64_t)len * 8u;
+    for (int i = 0; i < 8; ++i) msg[total - 1 - i] = (uint8_t)((bits >> (i * 8)) & 0xFFu);
+
+    for (size_t off = 0; off < total; off += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            const uint8_t* p = msg + off + i * 4;
+            w[i] = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                   ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+        }
+        for (int i = 16; i < 80; ++i)
+            w[i] = pw_rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f, k;
+            if (i < 20)      { f = (b & c) | ((~b) & d);          k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d;                      k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d);   k = 0x8F1BBCDCu; }
+            else             { f = b ^ c ^ d;                      k = 0xCA62C1D6u; }
+            uint32_t tmp = pw_rol32(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = pw_rol32(b, 30); b = a; a = tmp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    free(msg);
+    uint32_t hs[5] = {h0, h1, h2, h3, h4};
+    for (int i = 0; i < 5; ++i) {
+        out[i * 4 + 0] = (uint8_t)(hs[i] >> 24);
+        out[i * 4 + 1] = (uint8_t)(hs[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(hs[i] >> 8);
+        out[i * 4 + 3] = (uint8_t)(hs[i]);
+    }
+}
+
+static const char* pw_winrt_known_piface_guid(const WCHAR* name) {
+    if (!name) return NULL;
+    if (wcscmp(name, L"Windows.Foundation.IAsyncOperation`1") == 0)
+        return "{9fc2b0bb-e446-44e2-aa61-9cab8f636af2}";
+    if (wcscmp(name, L"Windows.Foundation.IAsyncOperationWithProgress`2") == 0)
+        return "{b5d036d7-e297-498f-ba60-0289e76e23dd}";
+    if (wcscmp(name, L"Windows.Foundation.AsyncOperationCompletedHandler`1") == 0)
+        return "{fcdcf02c-e5d8-4478-915a-4d90b74b83a5}";
+    if (wcscmp(name, L"Windows.Foundation.TypedEventHandler`2") == 0)
+        return "{9de1c534-6ae1-11e0-84e1-18a905bcc53f}";
+    if (wcscmp(name, L"Windows.Foundation.EventHandler`1") == 0)
+        return "{9de1c535-6ae1-11e0-84e1-18a905bcc53f}";
+    if (wcscmp(name, L"Windows.Foundation.IReference`1") == 0)
+        return "{61c17706-2d65-11e0-9ae8-d48564015472}";
+    if (wcscmp(name, L"Windows.Foundation.Collections.IVector`1") == 0)
+        return "{913337e9-11a1-4345-a3a2-4e7f956e222d}";
+    if (wcscmp(name, L"Windows.Foundation.Collections.IVectorView`1") == 0)
+        return "{bbe1fa4c-b0e3-4583-baef-1f1b2e483e56}";
+    if (wcscmp(name, L"Windows.Foundation.Collections.IIterable`1") == 0)
+        return "{faa585ea-6214-4217-afda-7f46de5869b3}";
+    if (wcscmp(name, L"Windows.Foundation.Collections.IIterator`1") == 0)
+        return "{6a79e863-4300-459a-9966-cbb660963ee1}";
+    if (wcscmp(name, L"Windows.Foundation.Collections.IMap`2") == 0)
+        return "{3c2925fe-8519-45c1-aa79-197b6718c1c1}";
+    if (wcscmp(name, L"Windows.Foundation.Collections.IMapView`2") == 0)
+        return "{e480ce40-a338-4ada-adcf-272272e48cb9}";
+    if (wcscmp(name, L"Windows.Foundation.Collections.IKeyValuePair`2") == 0)
+        return "{02b51929-c1c4-4a7e-8940-0312b5c18500}";
+    return NULL;
+}
+
+static HRESULT WINAPI hook_RoGetParameterizedTypeInstanceIID(UINT32 nameElementCount,
+                                                             const WCHAR** nameElements,
+                                                             void* metaDataLocator,
+                                                             PW_GUID* iid,
+                                                             void** pExtra) {
+    if (!iid) return E_POINTER;
+    if (pExtra) *pExtra = NULL;
+    if (g_real_RoGetParameterizedTypeInstanceIID) {
+        PW_GUID native_iid = {0};
+        HRESULT hr = g_real_RoGetParameterizedTypeInstanceIID(
+            nameElementCount, nameElements, metaDataLocator, &native_iid, pExtra);
+        static const PW_GUID kZeroGuid = {0};
+        if (SUCCEEDED(hr) && memcmp(&native_iid, &kZeroGuid, sizeof(PW_GUID)) != 0) {
+            *iid = native_iid;
+            return hr;
+        }
+        if (!(g_subsys_mask & PW_SUBSYS_WINRT)) return hr;
+    }
+    if (!nameElements || nameElementCount == 0) return E_INVALIDARG;
+
+    record_hit(0);
+    /* WinRT parameterized IID namespace UUID (RFC 4122 big-endian network order):
+     * {11f47ad5-7b73-42c0-abae-878b1e16adee} */
+    static const uint8_t kWinrtNs[16] = {
+        0x11, 0xf4, 0x7a, 0xd5, 0x7b, 0x73, 0x42, 0xc0,
+        0xab, 0xae, 0x87, 0x8b, 0x1e, 0x16, 0xad, 0xee
+    };
+    char sig[2048];
+    size_t pos = 0;
+    memcpy(sig, kWinrtNs, 16);
+    pos = 16;
+
+    const char* pfx = "pinterface(";
+    size_t plen = strlen(pfx);
+    memcpy(sig + pos, pfx, plen);
+    pos += plen;
+
+    for (UINT32 i = 0; i < nameElementCount && pos + 64 < sizeof(sig); ++i) {
+        if (i > 0) sig[pos++] = ';';
+        const WCHAR* elem = nameElements[i] ? nameElements[i] : L"";
+        const char* known = (i == 0) ? pw_winrt_known_piface_guid(elem) : NULL;
+        if (known) {
+            size_t kl = strlen(known);
+            if (pos + kl < sizeof(sig) - 2) {
+                memcpy(sig + pos, known, kl);
+                pos += kl;
+            }
+        } else {
+            for (const WCHAR* w = elem; *w && pos < sizeof(sig) - 2; ++w) {
+                sig[pos++] = (*w < 0x80) ? (char)*w : '?';
+            }
+        }
+    }
+    sig[pos++] = ')';
+
+    uint8_t digest[20];
+    pw_sha1_compute((const uint8_t*)sig, pos, digest);
+    digest[6] = (uint8_t)((digest[6] & 0x0Fu) | 0x50u); /* UUID v5 */
+    digest[8] = (uint8_t)((digest[8] & 0x3Fu) | 0x80u); /* RFC 4122 variant */
+
+    iid->Data1 = ((DWORD)digest[0] << 24) | ((DWORD)digest[1] << 16) |
+                 ((DWORD)digest[2] << 8)  | (DWORD)digest[3];
+    iid->Data2 = (WORD)(((WORD)digest[4] << 8) | (WORD)digest[5]);
+    iid->Data3 = (WORD)(((WORD)digest[6] << 8) | (WORD)digest[7]);
+    memcpy(iid->Data4, digest + 8, 8);
+    return S_OK;
+}
+
 static HRESULT WINAPI hook_RoGetActivationFactory(PW_HSTRING activatableClassId,
                                                   const void* iid,
                                                   void** factory) {
@@ -612,6 +852,15 @@ static HRESULT WINAPI hook_RoGetActivationFactory(PW_HSTRING activatableClassId,
     if (!cls || !pw_is_known_winrt_class(cls)) return hr;
 
     record_hit(0);
+    if (wcscmp(cls, L"Windows.Foundation.Diagnostics.AsyncCausalityTracer") == 0) {
+        PW_AsyncTracer* obj = (PW_AsyncTracer*)calloc(1, sizeof(PW_AsyncTracer));
+        if (!obj) return E_OUTOFMEMORY;
+        obj->lpVtbl = &g_pw_at_vtbl;
+        obj->ref = 1;
+        HRESULT qhr = pw_at_QueryInterface(obj, iid, factory);
+        pw_at_Release(obj);
+        return qhr;
+    }
     if (wcscmp(cls, L"Windows.Foundation.Metadata.ApiInformation") == 0) {
         PW_ApiInfo* obj = (PW_ApiInfo*)calloc(1, sizeof(PW_ApiInfo));
         if (!obj) return E_OUTOFMEMORY;
@@ -1024,6 +1273,8 @@ static const PW_FileOpVtbl g_pw_fo_vtbl = {
     pw_fo_GetAnyOperationsAborted
 };
 
+static void pw_wic_maybe_patch_factory(const void* rclsid, void* factory_obj);
+
 static HRESULT WINAPI hook_CoCreateInstance(const void* rclsid, void* outer,
                                             DWORD ctx, const void* riid,
                                             void** ppv) {
@@ -1037,9 +1288,12 @@ static HRESULT WINAPI hook_CoCreateInstance(const void* rclsid, void* outer,
         pw_fo_Release(obj);
         return hr;
     }
-    return g_real_CoCreateInstance
-               ? g_real_CoCreateInstance(rclsid, outer, ctx, riid, ppv)
-               : E_FAIL;
+    HRESULT hr = g_real_CoCreateInstance
+                     ? g_real_CoCreateInstance(rclsid, outer, ctx, riid, ppv)
+                     : E_FAIL;
+    if (SUCCEEDED(hr) && ppv && *ppv && (g_subsys_mask & PW_SUBSYS_GDI))
+        pw_wic_maybe_patch_factory(rclsid, *ppv);
+    return hr;
 }
 
 /* shcore.dll & shell32.dll DPI / ScaleFactor / AppUserModelID */
@@ -1317,6 +1571,402 @@ static BOOL WINAPI hook_PolyPolygon(HDC hdc, const POINT* pts, const INT* cnts, 
         }
     }
     return g_real_PolyPolygon ? g_real_PolyPolygon(hdc, pts, cnts, n) : TRUE;
+}
+
+/* --- 4B. Direct2D 1.1 & WIC ColorContext sRGB Fallback Translators --- */
+static const PW_GUID kPW_IID_ID2D1Resource = {
+    0x2cd90691u, 0x12e2u, 0x11dcu,
+    {0x9f, 0xed, 0x00, 0x11, 0x43, 0xa0, 0x55, 0xf9}};
+static const PW_GUID kPW_IID_ID2D1ColorContext = {
+    0x1c4820bbu, 0x5771u, 0x4518u,
+    {0xa5, 0x81, 0x2f, 0xe4, 0xdd, 0x0e, 0xc6, 0x57}};
+static const PW_GUID kPW_IID_ID2D1Factory1 = {
+    0xbb12d362u, 0xdaeeu, 0x4b9au,
+    {0xaa, 0x1d, 0x14, 0xba, 0x40, 0x1c, 0xfa, 0x1f}};
+static const PW_GUID kPW_CLSID_WICImagingFactory = {
+    0xcacaf262u, 0x9370u, 0x4615u,
+    {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+static const PW_GUID kPW_CLSID_WICImagingFactory2 = {
+    0x317d06e8u, 0x5f24u, 0x433du,
+    {0xbd, 0xf7, 0x79, 0xce, 0x68, 0xd8, 0xab, 0xc2}};
+static const PW_GUID kPW_IID_IWICColorContext = {
+    0x3c613a02u, 0x34b2u, 0x44eau,
+    {0x9a, 0x7c, 0x45, 0xae, 0xa9, 0xc6, 0xfd, 0x6d}};
+static const PW_GUID kPW_IID_IWICPixelFormatInfo = {
+    0xe8eda601u, 0x3d48u, 0x431au,
+    {0xab, 0x44, 0x69, 0x05, 0x9b, 0xe8, 0x8b, 0xbe}};
+
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(void*, const void*, void**);
+    ULONG(WINAPI* AddRef)(void*);
+    ULONG(WINAPI* Release)(void*);
+} PW_ComUnkVtbl;
+typedef struct { const PW_ComUnkVtbl* lpVtbl; } PW_ComUnk;
+
+static int pw_patch_vtable_slot(void* com_obj, size_t slot, void* new_fn, void** out_orig) {
+    if (!com_obj || !new_fn || !out_orig) return 0;
+    void** vtbl = *(void***)com_obj;
+    if (!vtbl) return 0;
+    int patched = 0;
+    EnterCriticalSection(&g_subsys_lock);
+    if (vtbl[slot] != new_fn) {
+        DWORD old_prot = 0;
+        if (VirtualProtect(&vtbl[slot], sizeof(void*), PAGE_EXECUTE_READWRITE, &old_prot)) {
+            if (!*out_orig) *out_orig = vtbl[slot];
+            vtbl[slot] = new_fn;
+            VirtualProtect(&vtbl[slot], sizeof(void*), old_prot, &old_prot);
+            patched = 1;
+        }
+    }
+    LeaveCriticalSection(&g_subsys_lock);
+    return patched;
+}
+
+/* ID2D1ColorContext sRGB fallback COM object */
+typedef struct PW_D2DColorCtx PW_D2DColorCtx;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_D2DColorCtx*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_D2DColorCtx*);
+    ULONG(WINAPI* Release)(PW_D2DColorCtx*);
+    void(WINAPI* GetFactory)(PW_D2DColorCtx*, void**);
+    int(WINAPI* GetColorSpace)(PW_D2DColorCtx*);
+    UINT32(WINAPI* GetProfileSize)(PW_D2DColorCtx*);
+    HRESULT(WINAPI* GetProfile)(PW_D2DColorCtx*, BYTE*, UINT32);
+} PW_D2DColorCtxVtbl;
+
+struct PW_D2DColorCtx {
+    const PW_D2DColorCtxVtbl* lpVtbl;
+    LONG ref;
+    PW_ComUnk* factory;
+    int color_space; /* 1=D2D1_COLOR_SPACE_SRGB, 2=SCRGB, 0=CUSTOM */
+    BYTE* profile;
+    UINT32 profile_size;
+};
+
+static ULONG WINAPI pw_d2dcc_AddRef(PW_D2DColorCtx* s) { return (ULONG)InterlockedIncrement(&s->ref); }
+static ULONG WINAPI pw_d2dcc_Release(PW_D2DColorCtx* s) {
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) {
+        if (s->factory) s->factory->lpVtbl->Release(s->factory);
+        if (s->profile) free(s->profile);
+        free(s);
+    }
+    return r;
+}
+static HRESULT WINAPI pw_d2dcc_QueryInterface(PW_D2DColorCtx* s, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) ||
+        pw_guid_eq(riid, &kPW_IID_ID2D1Resource) ||
+        pw_guid_eq(riid, &kPW_IID_ID2D1ColorContext)) {
+        *ppv = s; pw_d2dcc_AddRef(s); return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static void WINAPI pw_d2dcc_GetFactory(PW_D2DColorCtx* s, void** factory) {
+    if (!factory) return;
+    *factory = s->factory;
+    if (s->factory) s->factory->lpVtbl->AddRef(s->factory);
+}
+static int WINAPI pw_d2dcc_GetColorSpace(PW_D2DColorCtx* s) { return s->color_space; }
+static UINT32 WINAPI pw_d2dcc_GetProfileSize(PW_D2DColorCtx* s) { return s->profile_size; }
+static HRESULT WINAPI pw_d2dcc_GetProfile(PW_D2DColorCtx* s, BYTE* buf, UINT32 sz) {
+    if (s->profile_size == 0) return S_OK;
+    if (!buf || sz < s->profile_size) return E_INVALIDARG;
+    memcpy(buf, s->profile, s->profile_size);
+    return S_OK;
+}
+static const PW_D2DColorCtxVtbl g_pw_d2dcc_vtbl = {
+    pw_d2dcc_QueryInterface, pw_d2dcc_AddRef, pw_d2dcc_Release,
+    pw_d2dcc_GetFactory, pw_d2dcc_GetColorSpace,
+    pw_d2dcc_GetProfileSize, pw_d2dcc_GetProfile
+};
+
+static PW_D2DColorCtx* pw_create_d2d_color_ctx(void* dc_obj, int space,
+                                               const BYTE* profile, UINT32 profile_size) {
+    PW_D2DColorCtx* cc = (PW_D2DColorCtx*)calloc(1, sizeof(PW_D2DColorCtx));
+    if (!cc) return NULL;
+    cc->lpVtbl = &g_pw_d2dcc_vtbl;
+    cc->ref = 1;
+    cc->color_space = (space == 2) ? 2 : ((space == 0 && profile && profile_size > 0) ? 0 : 1);
+    if (profile && profile_size > 0 && profile_size <= 4u * 1024u * 1024u) {
+        cc->profile = (BYTE*)malloc(profile_size);
+        if (cc->profile) {
+            memcpy(cc->profile, profile, profile_size);
+            cc->profile_size = profile_size;
+        }
+    }
+    /* Retrieve owning ID2D1Factory via ID2D1Resource::GetFactory (slot 3) */
+    if (dc_obj) {
+        typedef void(WINAPI* PFN_ResGetFactory)(void*, void**);
+        void** vtbl = *(void***)dc_obj;
+        if (vtbl && vtbl[3]) {
+            void* fac = NULL;
+            ((PFN_ResGetFactory)vtbl[3])(dc_obj, &fac);
+            cc->factory = (PW_ComUnk*)fac;
+        }
+    }
+    return cc;
+}
+
+/* Direct2D 1.1 factory -> device -> device context vtable hooks */
+typedef HRESULT(WINAPI* PFN_D2D1CreateFactory)(int, const void*, const void*, void**);
+typedef HRESULT(WINAPI* PFN_D2D1CreateDevice)(void*, const void*, void**);
+typedef HRESULT(WINAPI* PFN_D2D1CreateDeviceContext)(void*, const void*, void**);
+typedef HRESULT(WINAPI* PFN_D2D1Factory1_CreateDevice)(void*, void*, void**);
+typedef HRESULT(WINAPI* PFN_D2D1Device_CreateDeviceContext)(void*, int, void**);
+typedef HRESULT(WINAPI* PFN_D2D1DC_CreateColorContext)(void*, int, const BYTE*, UINT32, void**);
+typedef HRESULT(WINAPI* PFN_D2D1DC_CreateColorContextFromFile)(void*, LPCWSTR, void**);
+typedef HRESULT(WINAPI* PFN_D2D1DC_CreateColorContextFromWic)(void*, void*, void**);
+
+static PFN_D2D1CreateFactory g_real_D2D1CreateFactory = NULL;
+static PFN_D2D1CreateDevice g_real_D2D1CreateDevice = NULL;
+static PFN_D2D1CreateDeviceContext g_real_D2D1CreateDeviceContext = NULL;
+static PFN_D2D1Factory1_CreateDevice g_orig_D2D1Factory1_CreateDevice = NULL;
+static PFN_D2D1Device_CreateDeviceContext g_orig_D2D1Device_CreateDeviceContext = NULL;
+static PFN_D2D1DC_CreateColorContext g_orig_D2D1DC_CreateColorContext = NULL;
+static PFN_D2D1DC_CreateColorContextFromFile g_orig_D2D1DC_CreateColorContextFromFile = NULL;
+static PFN_D2D1DC_CreateColorContextFromWic g_orig_D2D1DC_CreateColorContextFromWic = NULL;
+
+static HRESULT WINAPI hook_D2D1DC_CreateColorContext(void* self, int space,
+                                                     const BYTE* profile, UINT32 sz,
+                                                     void** out_cc) {
+    if (!out_cc) return E_POINTER;
+    HRESULT hr = g_orig_D2D1DC_CreateColorContext
+                     ? g_orig_D2D1DC_CreateColorContext(self, space, profile, sz, out_cc)
+                     : E_NOTIMPL;
+    if (SUCCEEDED(hr) && *out_cc) return hr;
+    if (!(g_subsys_mask & PW_SUBSYS_GDI)) return hr;
+    record_hit(3);
+    PW_D2DColorCtx* cc = pw_create_d2d_color_ctx(self, space, profile, sz);
+    if (!cc) return E_OUTOFMEMORY;
+    *out_cc = cc;
+    return S_OK;
+}
+
+static HRESULT WINAPI hook_D2D1DC_CreateColorContextFromFile(void* self, LPCWSTR filename,
+                                                             void** out_cc) {
+    if (!out_cc) return E_POINTER;
+    HRESULT hr = g_orig_D2D1DC_CreateColorContextFromFile
+                     ? g_orig_D2D1DC_CreateColorContextFromFile(self, filename, out_cc)
+                     : E_NOTIMPL;
+    if (SUCCEEDED(hr) && *out_cc) return hr;
+    if (!(g_subsys_mask & PW_SUBSYS_GDI)) return hr;
+    record_hit(3);
+    PW_D2DColorCtx* cc = pw_create_d2d_color_ctx(self, 1, NULL, 0);
+    if (!cc) return E_OUTOFMEMORY;
+    *out_cc = cc;
+    return S_OK;
+}
+
+static HRESULT WINAPI hook_D2D1DC_CreateColorContextFromWic(void* self, void* wic_cc,
+                                                            void** out_cc) {
+    if (!out_cc) return E_POINTER;
+    HRESULT hr = g_orig_D2D1DC_CreateColorContextFromWic
+                     ? g_orig_D2D1DC_CreateColorContextFromWic(self, wic_cc, out_cc)
+                     : E_NOTIMPL;
+    if (SUCCEEDED(hr) && *out_cc) return hr;
+    if (!(g_subsys_mask & PW_SUBSYS_GDI)) return hr;
+    record_hit(3);
+    PW_D2DColorCtx* cc = pw_create_d2d_color_ctx(self, 1, NULL, 0);
+    if (!cc) return E_OUTOFMEMORY;
+    *out_cc = cc;
+    return S_OK;
+}
+
+static void pw_d2d_patch_dc(void* dc) {
+    if (!dc || !(g_subsys_mask & PW_SUBSYS_GDI)) return;
+    pw_patch_vtable_slot(dc, 59, (void*)hook_D2D1DC_CreateColorContext,
+                         (void**)&g_orig_D2D1DC_CreateColorContext);
+    pw_patch_vtable_slot(dc, 60, (void*)hook_D2D1DC_CreateColorContextFromFile,
+                         (void**)&g_orig_D2D1DC_CreateColorContextFromFile);
+    pw_patch_vtable_slot(dc, 61, (void*)hook_D2D1DC_CreateColorContextFromWic,
+                         (void**)&g_orig_D2D1DC_CreateColorContextFromWic);
+}
+
+static HRESULT WINAPI hook_D2D1Device_CreateDeviceContext(void* self, int opts, void** out_dc) {
+    HRESULT hr = g_orig_D2D1Device_CreateDeviceContext
+                     ? g_orig_D2D1Device_CreateDeviceContext(self, opts, out_dc)
+                     : E_FAIL;
+    if (SUCCEEDED(hr) && out_dc && *out_dc) pw_d2d_patch_dc(*out_dc);
+    return hr;
+}
+
+static void pw_d2d_patch_device(void* dev) {
+    if (!dev || !(g_subsys_mask & PW_SUBSYS_GDI)) return;
+    pw_patch_vtable_slot(dev, 4, (void*)hook_D2D1Device_CreateDeviceContext,
+                         (void**)&g_orig_D2D1Device_CreateDeviceContext);
+}
+
+static HRESULT WINAPI hook_D2D1Factory1_CreateDevice(void* self, void* dxgi_dev, void** out_dev) {
+    HRESULT hr = g_orig_D2D1Factory1_CreateDevice
+                     ? g_orig_D2D1Factory1_CreateDevice(self, dxgi_dev, out_dev)
+                     : E_FAIL;
+    if (SUCCEEDED(hr) && out_dev && *out_dev) pw_d2d_patch_device(*out_dev);
+    return hr;
+}
+
+static HRESULT WINAPI hook_D2D1CreateFactory(int ftype, const void* riid,
+                                             const void* opts, void** out_fac) {
+    HRESULT hr = g_real_D2D1CreateFactory
+                     ? g_real_D2D1CreateFactory(ftype, riid, opts, out_fac)
+                     : E_FAIL;
+    if (SUCCEEDED(hr) && out_fac && *out_fac && (g_subsys_mask & PW_SUBSYS_GDI)) {
+        PW_ComUnk* unk = (PW_ComUnk*)(*out_fac);
+        void* f1 = NULL;
+        if (SUCCEEDED(unk->lpVtbl->QueryInterface(unk, &kPW_IID_ID2D1Factory1, &f1)) && f1) {
+            pw_patch_vtable_slot(f1, 17, (void*)hook_D2D1Factory1_CreateDevice,
+                                 (void**)&g_orig_D2D1Factory1_CreateDevice);
+            ((PW_ComUnk*)f1)->lpVtbl->Release(f1);
+        }
+    }
+    return hr;
+}
+
+static HRESULT WINAPI hook_D2D1CreateDevice(void* dxgi_dev, const void* props, void** out_dev) {
+    HRESULT hr = g_real_D2D1CreateDevice
+                     ? g_real_D2D1CreateDevice(dxgi_dev, props, out_dev)
+                     : E_FAIL;
+    if (SUCCEEDED(hr) && out_dev && *out_dev) pw_d2d_patch_device(*out_dev);
+    return hr;
+}
+
+static HRESULT WINAPI hook_D2D1CreateDeviceContext(void* dxgi_surf, const void* props, void** out_dc) {
+    HRESULT hr = g_real_D2D1CreateDeviceContext
+                     ? g_real_D2D1CreateDeviceContext(dxgi_surf, props, out_dc)
+                     : E_FAIL;
+    if (SUCCEEDED(hr) && out_dc && *out_dc) pw_d2d_patch_dc(*out_dc);
+    return hr;
+}
+
+/* IWICColorContext sRGB Exif fallback COM object */
+typedef struct PW_WICColorCtx PW_WICColorCtx;
+typedef struct {
+    HRESULT(WINAPI* QueryInterface)(PW_WICColorCtx*, const void*, void**);
+    ULONG(WINAPI* AddRef)(PW_WICColorCtx*);
+    ULONG(WINAPI* Release)(PW_WICColorCtx*);
+    HRESULT(WINAPI* InitializeFromFilename)(PW_WICColorCtx*, LPCWSTR);
+    HRESULT(WINAPI* InitializeFromMemory)(PW_WICColorCtx*, const BYTE*, UINT);
+    HRESULT(WINAPI* InitializeFromExifColorSpace)(PW_WICColorCtx*, UINT);
+    HRESULT(WINAPI* GetType)(PW_WICColorCtx*, UINT*);
+    HRESULT(WINAPI* GetProfileBytes)(PW_WICColorCtx*, UINT, BYTE*, UINT*);
+    HRESULT(WINAPI* GetExifColorSpace)(PW_WICColorCtx*, UINT*);
+} PW_WICColorCtxVtbl;
+
+struct PW_WICColorCtx {
+    const PW_WICColorCtxVtbl* lpVtbl;
+    LONG ref;
+    UINT type;       /* 2=WICColorContextExifColorSpace, 1=WICColorContextProfile */
+    UINT exif_space; /* 1=sRGB */
+    BYTE* profile;
+    UINT profile_size;
+};
+
+static ULONG WINAPI pw_wiccc_AddRef(PW_WICColorCtx* s) { return (ULONG)InterlockedIncrement(&s->ref); }
+static ULONG WINAPI pw_wiccc_Release(PW_WICColorCtx* s) {
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) {
+        if (s->profile) free(s->profile);
+        free(s);
+    }
+    return r;
+}
+static HRESULT WINAPI pw_wiccc_QueryInterface(PW_WICColorCtx* s, const void* riid, void** ppv) {
+    if (!ppv) return E_POINTER;
+    if (pw_guid_eq(riid, &kPW_IID_IUnknown) || pw_guid_eq(riid, &kPW_IID_IWICColorContext)) {
+        *ppv = s; pw_wiccc_AddRef(s); return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI pw_wiccc_InitFile(PW_WICColorCtx* s, LPCWSTR fn) {
+    (void)fn; s->type = 2; s->exif_space = 1; return S_OK;
+}
+static HRESULT WINAPI pw_wiccc_InitMem(PW_WICColorCtx* s, const BYTE* buf, UINT cb) {
+    if (!buf || cb == 0 || cb > 4u * 1024u * 1024u) return E_INVALIDARG;
+    BYTE* copy = (BYTE*)malloc(cb);
+    if (!copy) return E_OUTOFMEMORY;
+    memcpy(copy, buf, cb);
+    if (s->profile) free(s->profile);
+    s->profile = copy;
+    s->profile_size = cb;
+    s->type = 1;
+    return S_OK;
+}
+static HRESULT WINAPI pw_wiccc_InitExif(PW_WICColorCtx* s, UINT val) {
+    s->type = 2; s->exif_space = val ? val : 1; return S_OK;
+}
+static HRESULT WINAPI pw_wiccc_GetType(PW_WICColorCtx* s, UINT* pType) {
+    if (!pType) return E_POINTER;
+    *pType = s->type;
+    return S_OK;
+}
+static HRESULT WINAPI pw_wiccc_GetProfileBytes(PW_WICColorCtx* s, UINT cb, BYTE* buf, UINT* actual) {
+    if (!actual) return E_POINTER;
+    *actual = s->profile_size;
+    if (buf && s->profile && s->profile_size > 0) {
+        if (cb < s->profile_size) return (HRESULT)0x88982F0CL; /* WINCODEC_ERR_INSUFFICIENTBUFFER */
+        memcpy(buf, s->profile, s->profile_size);
+    }
+    return S_OK;
+}
+static HRESULT WINAPI pw_wiccc_GetExifColorSpace(PW_WICColorCtx* s, UINT* pVal) {
+    if (!pVal) return E_POINTER;
+    *pVal = s->exif_space;
+    return S_OK;
+}
+static const PW_WICColorCtxVtbl g_pw_wiccc_vtbl = {
+    pw_wiccc_QueryInterface, pw_wiccc_AddRef, pw_wiccc_Release,
+    pw_wiccc_InitFile, pw_wiccc_InitMem, pw_wiccc_InitExif,
+    pw_wiccc_GetType, pw_wiccc_GetProfileBytes, pw_wiccc_GetExifColorSpace
+};
+
+typedef HRESULT(WINAPI* PFN_WICFactory_CreateComponentInfo)(void*, const void*, void**);
+typedef HRESULT(WINAPI* PFN_WICPixelFormatInfo_GetColorContext)(void*, void**);
+static PFN_WICFactory_CreateComponentInfo g_orig_WIC_CreateComponentInfo = NULL;
+static PFN_WICPixelFormatInfo_GetColorContext g_orig_WIC_PfiGetColorContext = NULL;
+
+static HRESULT WINAPI hook_WIC_PfiGetColorContext(void* self, void** out_cc) {
+    if (!out_cc) return E_POINTER;
+    HRESULT hr = g_orig_WIC_PfiGetColorContext
+                     ? g_orig_WIC_PfiGetColorContext(self, out_cc)
+                     : E_NOTIMPL;
+    if (SUCCEEDED(hr) && *out_cc) return hr;
+    if (!(g_subsys_mask & PW_SUBSYS_GDI)) return hr;
+    record_hit(3);
+    PW_WICColorCtx* cc = (PW_WICColorCtx*)calloc(1, sizeof(PW_WICColorCtx));
+    if (!cc) return E_OUTOFMEMORY;
+    cc->lpVtbl = &g_pw_wiccc_vtbl;
+    cc->ref = 1;
+    cc->type = 2;       /* WICColorContextExifColorSpace */
+    cc->exif_space = 1; /* sRGB */
+    *out_cc = cc;
+    return S_OK;
+}
+
+static HRESULT WINAPI hook_WIC_CreateComponentInfo(void* self, const void* clsid, void** out_info) {
+    HRESULT hr = g_orig_WIC_CreateComponentInfo
+                     ? g_orig_WIC_CreateComponentInfo(self, clsid, out_info)
+                     : E_FAIL;
+    if (SUCCEEDED(hr) && out_info && *out_info && (g_subsys_mask & PW_SUBSYS_GDI)) {
+        PW_ComUnk* unk = (PW_ComUnk*)(*out_info);
+        void* pfi = NULL;
+        if (SUCCEEDED(unk->lpVtbl->QueryInterface(unk, &kPW_IID_IWICPixelFormatInfo, &pfi)) && pfi) {
+            pw_patch_vtable_slot(pfi, 12, (void*)hook_WIC_PfiGetColorContext,
+                                 (void**)&g_orig_WIC_PfiGetColorContext);
+            ((PW_ComUnk*)pfi)->lpVtbl->Release(pfi);
+        }
+    }
+    return hr;
+}
+
+static void pw_wic_maybe_patch_factory(const void* rclsid, void* factory_obj) {
+    if (!rclsid || !factory_obj) return;
+    if (pw_guid_eq(rclsid, &kPW_CLSID_WICImagingFactory) ||
+        pw_guid_eq(rclsid, &kPW_CLSID_WICImagingFactory2)) {
+        pw_patch_vtable_slot(factory_obj, 6, (void*)hook_WIC_CreateComponentInfo,
+                             (void**)&g_orig_WIC_CreateComponentInfo);
+    }
 }
 
 /* ===========================================================================
@@ -2275,6 +2925,8 @@ void pw_subsys_resolve_procs(void) {
             g_real_RoGetActivationFactory = (PFN_RoGetActivationFactory)(void*)raw_proc(combase, "RoGetActivationFactory");
         if (!g_real_RoActivateInstance)
             g_real_RoActivateInstance = (PFN_RoActivateInstance)(void*)raw_proc(combase, "RoActivateInstance");
+        if (!g_real_RoGetParameterizedTypeInstanceIID)
+            g_real_RoGetParameterizedTypeInstanceIID = (PFN_RoGetParameterizedTypeInstanceIID)(void*)raw_proc(combase, "RoGetParameterizedTypeInstanceIID");
         if (!g_real_WindowsGetStringRawBuffer)
             g_real_WindowsGetStringRawBuffer = (PFN_WindowsGetStringRawBuffer)(void*)raw_proc(combase, "WindowsGetStringRawBuffer");
         if (!g_real_WindowsCreateString)
@@ -2347,6 +2999,15 @@ void pw_subsys_resolve_procs(void) {
         if (!g_real_PolyPolygon)
             g_real_PolyPolygon = (PFN_PolyPolygon)(void*)raw_proc(gdi, "PolyPolygon");
     }
+    HMODULE d2d = GetModuleHandleA("d2d1.dll");
+    if (d2d) {
+        if (!g_real_D2D1CreateFactory)
+            g_real_D2D1CreateFactory = (PFN_D2D1CreateFactory)(void*)raw_proc(d2d, "D2D1CreateFactory");
+        if (!g_real_D2D1CreateDevice)
+            g_real_D2D1CreateDevice = (PFN_D2D1CreateDevice)(void*)raw_proc(d2d, "D2D1CreateDevice");
+        if (!g_real_D2D1CreateDeviceContext)
+            g_real_D2D1CreateDeviceContext = (PFN_D2D1CreateDeviceContext)(void*)raw_proc(d2d, "D2D1CreateDeviceContext");
+    }
     HMODULE wts = GetModuleHandleA("wtsapi32.dll");
     if (wts) {
         if (!g_real_WTSOpenServerW)
@@ -2377,13 +3038,19 @@ void* pw_subsys_lookup_iat(const char* dll, const char* fn) {
          _strnicmp(dll, "api-ms-win-core-winrt-", 22) == 0)) {
         if (strcmp(fn, "RoGetActivationFactory") == 0) return (void*)hook_RoGetActivationFactory;
         if (strcmp(fn, "RoActivateInstance") == 0) return (void*)hook_RoActivateInstance;
+        if (strcmp(fn, "RoGetParameterizedTypeInstanceIID") == 0)
+            return (void*)hook_RoGetParameterizedTypeInstanceIID;
+    }
+
+    /* CoCreateInstance shared by Shell (IFileOperation) & GDI/WIC (ColorContext) */
+    if ((g_subsys_mask & (PW_SUBSYS_SHELL | PW_SUBSYS_GDI)) &&
+        (_stricmp(dll, "ole32.dll") == 0 || _stricmp(dll, "combase.dll") == 0) &&
+        strcmp(fn, "CoCreateInstance") == 0 && g_real_CoCreateInstance) {
+        return (void*)hook_CoCreateInstance;
     }
 
     /* Subsystem 2: Shell / IFileOperation / Shcore DPI / AppUserModelID */
     if (g_subsys_mask & PW_SUBSYS_SHELL) {
-        if ((_stricmp(dll, "ole32.dll") == 0 || _stricmp(dll, "combase.dll") == 0) &&
-            strcmp(fn, "CoCreateInstance") == 0 && g_real_CoCreateInstance)
-            return (void*)hook_CoCreateInstance;
         if (_stricmp(dll, "shcore.dll") == 0) {
             if (strcmp(fn, "GetScaleFactorForMonitor") == 0) return (void*)hook_GetScaleFactorForMonitor;
             if (strcmp(fn, "GetDpiForMonitor") == 0) return (void*)hook_GetDpiForMonitor;
@@ -2414,13 +3081,23 @@ void* pw_subsys_lookup_iat(const char* dll, const char* fn) {
         }
     }
 
-    /* Subsystem 4: GDI dibdrv guards */
-    if ((g_subsys_mask & PW_SUBSYS_GDI) && _stricmp(dll, "gdi32.dll") == 0) {
-        if (strcmp(fn, "RoundRect") == 0 && g_real_RoundRect) return (void*)hook_RoundRect;
-        if (strcmp(fn, "Polyline") == 0 && g_real_Polyline) return (void*)hook_Polyline;
-        if (strcmp(fn, "Polygon") == 0 && g_real_Polygon) return (void*)hook_Polygon;
-        if (strcmp(fn, "PolyPolyline") == 0 && g_real_PolyPolyline) return (void*)hook_PolyPolyline;
-        if (strcmp(fn, "PolyPolygon") == 0 && g_real_PolyPolygon) return (void*)hook_PolyPolygon;
+    /* Subsystem 4: GDI dibdrv guards + Direct2D 1.1 ColorContext fallback */
+    if (g_subsys_mask & PW_SUBSYS_GDI) {
+        if (_stricmp(dll, "gdi32.dll") == 0) {
+            if (strcmp(fn, "RoundRect") == 0 && g_real_RoundRect) return (void*)hook_RoundRect;
+            if (strcmp(fn, "Polyline") == 0 && g_real_Polyline) return (void*)hook_Polyline;
+            if (strcmp(fn, "Polygon") == 0 && g_real_Polygon) return (void*)hook_Polygon;
+            if (strcmp(fn, "PolyPolyline") == 0 && g_real_PolyPolyline) return (void*)hook_PolyPolyline;
+            if (strcmp(fn, "PolyPolygon") == 0 && g_real_PolyPolygon) return (void*)hook_PolyPolygon;
+        }
+        if (_stricmp(dll, "d2d1.dll") == 0) {
+            if (strcmp(fn, "D2D1CreateFactory") == 0 && g_real_D2D1CreateFactory)
+                return (void*)hook_D2D1CreateFactory;
+            if (strcmp(fn, "D2D1CreateDevice") == 0 && g_real_D2D1CreateDevice)
+                return (void*)hook_D2D1CreateDevice;
+            if (strcmp(fn, "D2D1CreateDeviceContext") == 0 && g_real_D2D1CreateDeviceContext)
+                return (void*)hook_D2D1CreateDeviceContext;
+        }
     }
 
     /* Subsystem 5: AppModel / MSIX Package Identity & AppPolicy */

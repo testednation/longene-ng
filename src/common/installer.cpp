@@ -199,6 +199,10 @@ uint32_t rd32(const std::vector<uint8_t>& b, size_t off) {
            (static_cast<uint32_t>(b[off + 2]) << 16) |
            (static_cast<uint32_t>(b[off + 3]) << 24);
 }
+uint64_t rd64(const std::vector<uint8_t>& b, size_t off) {
+    return static_cast<uint64_t>(rd32(b, off)) |
+           (static_cast<uint64_t>(rd32(b, off + 4)) << 32);
+}
 
 uint32_t crc32_of(const uint8_t* data, size_t len, uint32_t crc = 0) {
 #ifdef LONGENE_HAVE_ZLIB
@@ -252,10 +256,9 @@ std::string safe_entry_name(const std::string& raw, bool& is_dir) {
     return out;
 }
 
-// Find and parse the ZIP central directory. Works for a plain ZIP and
-// for a ZIP payload embedded after a PE stub (self-extracting style):
-// the end-of-central-directory record tells us where the archive
-// really starts. Returns false with a plain-language reason.
+// Find and parse the ZIP / ZIP64 central directory. Works for plain ZIP,
+// ZIP64 (e.g., MSIX / Autodesk ADIX >65535 entries or large files), and
+// self-extracting ZIP payloads embedded after a PE stub.
 bool parse_zip(const std::vector<uint8_t>& bytes,
                std::vector<ZipEntry>& entries, std::string& problem) {
     if (bytes.size() < 22) { problem = "file is too small to be a ZIP archive"; return false; }
@@ -295,23 +298,62 @@ bool parse_zip(const std::vector<uint8_t>& bytes,
         problem = "no ZIP directory found at the end of the file";
         return false;
     }
-    uint32_t count = rd16(bytes, eocd + 10);
-    uint32_t cd_size = rd32(bytes, eocd + 12);
-    uint32_t cd_offset = rd32(bytes, eocd + 16);
-    if (count == 0xffff || cd_size == 0xffffffffu || cd_offset == 0xffffffffu) {
-        problem = "ZIP64 archives are not supported yet; re-zip the driver "
-                  "folder with a plain ZIP or ask the maker for the INF folder";
+    uint64_t count = rd16(bytes, eocd + 10);
+    uint64_t cd_size = rd32(bytes, eocd + 12);
+    uint64_t cd_offset = rd32(bytes, eocd + 16);
+    size_t cd_limit = eocd;
+
+    // ZIP64 End of Central Directory Locator (PK\x06\x07) + Record (PK\x06\x06).
+    bool has_zip64_sentinel =
+        (count == 0xffffu || cd_size == 0xffffffffu || cd_offset == 0xffffffffu);
+    if (eocd >= 20 && std::memcmp(&bytes[eocd - 20], "PK\x06\x07", 4) == 0) {
+        size_t loc = eocd - 20;
+        uint64_t z64_rel = rd64(bytes, loc + 8);
+        size_t z64 = SIZE_MAX;
+        if (z64_rel <= loc && loc - static_cast<size_t>(z64_rel) >= 56 &&
+            std::memcmp(&bytes[static_cast<size_t>(z64_rel)], "PK\x06\x06", 4) == 0) {
+            z64 = static_cast<size_t>(z64_rel);
+        } else if (loc >= 56) {
+            // Self-extracting ZIP64 embedded after a PE stub: locate PK\x06\x06 before locator.
+            size_t back = std::min<size_t>(loc, 4096);
+            for (size_t j = loc - 56 + 1; j-- > loc - back;) {
+                if (std::memcmp(&bytes[j], "PK\x06\x06", 4) == 0) {
+                    uint64_t rec_sz = rd64(bytes, j + 4);
+                    if (rec_sz >= 44 && j + 12 + rec_sz == loc) {
+                        z64 = j;
+                        break;
+                    }
+                }
+                if (j == 0) break;
+            }
+        }
+        if (z64 == SIZE_MAX) {
+            problem = "corrupt ZIP64 end-of-central-directory record";
+            return false;
+        }
+        uint64_t z64_count = rd64(bytes, z64 + 32);
+        uint64_t z64_cd_size = rd64(bytes, z64 + 40);
+        uint64_t z64_cd_offset = rd64(bytes, z64 + 48);
+        if (count == 0xffffu) count = z64_count;
+        if (cd_size == 0xffffffffu) cd_size = z64_cd_size;
+        if (cd_offset == 0xffffffffu) cd_offset = z64_cd_offset;
+        // Even when EOCD fields weren't saturated (some MSIX/ADIX tools always emit ZIP64),
+        // the central directory still ends at z64, not eocd.
+        cd_limit = z64;
+    } else if (has_zip64_sentinel) {
+        problem = "ZIP64 archive is missing its ZIP64 end-of-central-directory locator";
         return false;
     }
-    if (cd_offset > eocd || cd_size > eocd - cd_offset) {
+
+    if (cd_offset > cd_limit || cd_size > cd_limit - cd_offset) {
         problem = "the ZIP directory points outside the file (corrupt archive?)";
         return false;
     }
     // Bytes before the archive proper (a PE stub, usually).
-    size_t zip_start = eocd - cd_size - cd_offset;
-    size_t pos = zip_start + cd_offset;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (pos + 46 > eocd || std::memcmp(&bytes[pos], "PK\x01\x02", 4) != 0) {
+    size_t zip_start = cd_limit - static_cast<size_t>(cd_size) - static_cast<size_t>(cd_offset);
+    size_t pos = zip_start + static_cast<size_t>(cd_offset);
+    for (uint64_t i = 0; i < count; ++i) {
+        if (pos + 46 > cd_limit || std::memcmp(&bytes[pos], "PK\x01\x02", 4) != 0) {
             problem = "the ZIP directory is corrupt";
             return false;
         }
@@ -319,17 +361,45 @@ bool parse_zip(const std::vector<uint8_t>& bytes,
         uint16_t flags = rd16(bytes, pos + 8);
         e.method = rd16(bytes, pos + 10);
         e.crc = rd32(bytes, pos + 16);
-        e.comp_size = rd32(bytes, pos + 20);
-        e.size = rd32(bytes, pos + 24);
+        uint32_t raw_comp = rd32(bytes, pos + 20);
+        uint32_t raw_uncomp = rd32(bytes, pos + 24);
+        e.comp_size = raw_comp;
+        e.size = raw_uncomp;
         uint16_t name_len = rd16(bytes, pos + 28);
         uint16_t extra_len = rd16(bytes, pos + 30);
         uint16_t comment_len = rd16(bytes, pos + 32);
         uint32_t ext_attrs = rd32(bytes, pos + 38);
-        e.local_offset = zip_start + rd32(bytes, pos + 42);
-        if (pos + 46 + name_len + extra_len + comment_len > eocd) {
+        uint32_t raw_loc = rd32(bytes, pos + 42);
+        uint64_t rel_loc = raw_loc;
+        if (pos + 46 + name_len + extra_len + comment_len > cd_limit) {
             problem = "the ZIP directory is corrupt";
             return false;
         }
+        // Parse ZIP64 Extended Information Extra Field (header ID 0x0001) when needed.
+        if (raw_uncomp == 0xffffffffu || raw_comp == 0xffffffffu || raw_loc == 0xffffffffu) {
+            size_t ex = pos + 46 + name_len;
+            size_t ex_end = ex + extra_len;
+            while (ex + 4 <= ex_end) {
+                uint16_t hid = rd16(bytes, ex);
+                uint16_t hsz = rd16(bytes, ex + 2);
+                ex += 4;
+                if (ex + hsz > ex_end) break;
+                if (hid == 0x0001u) {
+                    size_t p = ex;
+                    size_t pend = ex + hsz;
+                    if (raw_uncomp == 0xffffffffu && p + 8 <= pend) { e.size = rd64(bytes, p); p += 8; }
+                    if (raw_comp == 0xffffffffu && p + 8 <= pend) { e.comp_size = rd64(bytes, p); p += 8; }
+                    if (raw_loc == 0xffffffffu && p + 8 <= pend) { rel_loc = rd64(bytes, p); p += 8; }
+                    break;
+                }
+                ex += hsz;
+            }
+        }
+        if (rel_loc > bytes.size() || zip_start > bytes.size() - static_cast<size_t>(rel_loc)) {
+            problem = "the ZIP entry offset points outside the file (corrupt archive?)";
+            return false;
+        }
+        e.local_offset = zip_start + static_cast<size_t>(rel_loc);
         std::string raw(reinterpret_cast<const char*>(&bytes[pos + 46]), name_len);
         e.name = safe_entry_name(raw, e.is_dir);
         if (e.name.empty() && !e.is_dir) {

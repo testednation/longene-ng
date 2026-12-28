@@ -950,9 +950,14 @@ static int cmd_msix(int argc, char** argv) {
                   << "  identity:     " << info.identity_name << "\n"
                   << "  version:      " << info.version << "\n"
                   << "  architecture: " << info.architecture << "\n"
-                  << "  publisher:    " << info.publisher_display_name << "\n";
-        for (const auto& a : info.applications)
-            std::cout << "  app:          " << a.id << " -> " << a.executable << "\n";
+                  << "  publisher:    " << info.publisher_display_name << "\n"
+                  << "  vfs/registry: " << (info.has_vfs ? "VFS " : "")
+                  << (info.has_registry_dat ? "Registry.dat" : (info.has_vfs ? "" : "none")) << "\n";
+        for (const auto& a : info.applications) {
+            std::cout << "  app:          " << a.id << " -> " << a.executable;
+            if (!a.parameters.empty()) std::cout << " " << a.parameters;
+            std::cout << "\n";
+        }
         return 0;
     }
     if (sub == "unpack") {
@@ -968,6 +973,9 @@ static int cmd_msix(int argc, char** argv) {
         std::cout << res.message << "\n";
         for (const auto& e : res.exe_paths)
             std::cout << "  executable: " << e.string() << "\n";
+        if (!res.registry_reg_file.empty())
+            std::cout << "  registry:   " << res.registry_reg_file.string()
+                      << " (" << res.registry_values_exported << " values)\n";
         return res.ok ? 0 : 1;
     }
     std::cout << "Unknown msix subcommand: " << sub << "\n";
@@ -1307,6 +1315,9 @@ int main(int argc, char** argv) {
                 wine_arch = found->arch;
                 if (found->bridge_dlls) bridge_dlls = true;
                 exe_idx += 2;
+            } else if (a == "--") {
+                ++exe_idx;
+                break;
             } else {
                 break;
             }
@@ -1511,6 +1522,10 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Scope dcomp="" strictly to msedgewebview2.exe (AppDefaults) so host apps
+        // that statically import dcomp.dll (e.g., Affinity Studio) keep builtin dcomp.
+        ensure_webview2_appdefault_dcomp(wine_prefix);
+
         std::string command = "LONGENE_BROKER_SOCKET=" + quote(broker_sock.string());
         if (tcp_port > 0)
             command += " LONGENE_BROKER_TCP=127.0.0.1:" + std::to_string(tcp_port);
@@ -1534,14 +1549,18 @@ int main(int argc, char** argv) {
             if (!merged_overrides.empty()) merged_overrides += ";";
             merged_overrides += item;
         };
+        std::vector<fs::path> extra_wp_dirs;
         if (!extra_overrides.empty()) {
-            std::string win_stage = "Z:" + shim_stage_dir.string();
-            for (char& ch : win_stage) if (ch == '/') ch = '\\';
-            command += " WINEPATH=" + quote(win_stage);
+            extra_wp_dirs.push_back(shim_stage_dir);
             append_ov(extra_overrides);
         }
-        if (merged_overrides.find("dcomp=") == std::string::npos)
-            append_ov("dcomp=");
+        std::string existing_wp;
+        if (const char* env_wp = std::getenv("WINEPATH"); env_wp && *env_wp)
+            existing_wp = env_wp;
+        std::string merged_wp =
+            build_winepath_for_exe(fs::path(argv[exe_idx]), extra_wp_dirs, existing_wp);
+        if (!merged_wp.empty())
+            command += " WINEPATH=" + quote(merged_wp);
         if (!merged_overrides.empty())
             command += " WINEDLLOVERRIDES=" + quote(merged_overrides);
         command += " " + quote(wine_bin);

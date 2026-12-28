@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <cassert>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <netinet/in.h>
 #include <string>
@@ -96,6 +97,33 @@ void test_subsystems() {
     assert(r.find("\"appmodel\"") != std::string::npos);
     assert(r.find("\"wts\"") != std::string::npos);
     srv.stop();
+
+    // 6. v4.4.0: .exe.config <probing privatePath="..."/> + SxS assembly dir auto-resolver.
+    {
+        fs::path odis_root = tmp / "autodesk-setup";
+        fs::create_directories(odis_root / "ODIS" / "odis.bs.win", ec);
+        fs::create_directories(odis_root / "ODIS" / "odis.bs.wx", ec);
+        fs::create_directories(odis_root / "ODIS" / "empty-docs", ec);
+        { std::ofstream f(odis_root / "Setup.exe"); f << "MZ"; }
+        {
+            std::ofstream f(odis_root / "Setup.exe.config");
+            f << "<configuration><windows><assemblyBinding>"
+              << "<probing privatePath=\"ODIS;../escape;/abs/path\"/>"
+              << "</assemblyBinding></windows></configuration>\n";
+        }
+        { std::ofstream f(odis_root / "ODIS" / "odis.bs.win" / "odis.bs.win.manifest"); f << "<assembly/>"; }
+        { std::ofstream f(odis_root / "ODIS" / "odis.bs.wx" / "wxmsw331u.dll"); f << "MZ"; }
+        { std::ofstream f(odis_root / "ODIS" / "empty-docs" / "readme.txt"); f << "hi"; }
+
+        auto dirs = resolve_exe_probing_paths(odis_root / "Setup.exe");
+        assert(dirs.size() == 3);  // ODIS, ODIS/odis.bs.win, ODIS/odis.bs.wx (not empty-docs, not ../escape)
+        std::string wp = build_winepath_for_exe(odis_root / "Setup.exe", {}, "C:\\custom");
+        assert(wp.find("ODIS\\odis.bs.win") != std::string::npos);
+        assert(wp.find("ODIS\\odis.bs.wx") != std::string::npos);
+        assert(wp.find("C:\\custom") != std::string::npos);
+        assert(wp.find("escape") == std::string::npos);
+        assert(wp.find("empty-docs") == std::string::npos);
+    }
 
     fs::remove_all(tmp, ec);
     std::cout << "test_subsystems: PASS\n";

@@ -48,4 +48,11 @@ WebView2SetupResult configure_webview2_for_prefix(
 std::map<std::string, std::string> webview2_launch_env(
     const std::filesystem::path& wine_prefix = {});
 
+// Ensure Wine disables dcomp.dll ONLY for msedgewebview2.exe via
+// HKCU\Software\Wine\AppDefaults\msedgewebview2.exe\DllOverrides (and clears
+// any stale global dcomp="" override) so host apps that statically import
+// dcomp.dll (e.g. Affinity Studio / Serif.WinRT.dll) keep Wine's builtin dcomp.
+bool ensure_webview2_appdefault_dcomp(
+    const std::filesystem::path& wine_prefix = {});
+
 }  // namespace longene
