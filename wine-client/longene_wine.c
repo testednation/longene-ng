@@ -11,6 +11,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <tlhelp32.h>
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -430,6 +432,8 @@ static HMODULE get_env_shim(const char* env_name, HMODULE* slot) {
     return *slot;
 }
 
+static int maybe_patch_app_module(HMODULE mod);
+
 static HMODULE WINAPI hook_LoadLibraryA(LPCSTR lpLibFileName) {
     if (lpLibFileName) {
         if (_stricmp(lpLibFileName, "setupapi.dll") == 0 ||
@@ -444,7 +448,10 @@ static HMODULE WINAPI hook_LoadLibraryA(LPCSTR lpLibFileName) {
         }
     }
     HMODULE m = g_real_LoadLibraryA(lpLibFileName);
-    if (m) pw_subsys_resolve_procs();
+    if (m) {
+        pw_subsys_resolve_procs();
+        maybe_patch_app_module(m);
+    }
     return m;
 }
 
@@ -462,12 +469,16 @@ static HMODULE WINAPI hook_LoadLibraryW(LPCWSTR lpLibFileName) {
         }
     }
     HMODULE m = g_real_LoadLibraryW(lpLibFileName);
-    if (m) pw_subsys_resolve_procs();
+    if (m) {
+        pw_subsys_resolve_procs();
+        maybe_patch_app_module(m);
+    }
     return m;
 }
 
 static HMODULE WINAPI hook_LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
-    if (lpLibFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {
+    DWORD non_exec = LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE | 0x00000040u /* AS_DATAFILE_EXCLUSIVE */;
+    if (lpLibFileName && !(dwFlags & non_exec)) {
         if (_stricmp(lpLibFileName, "setupapi.dll") == 0 ||
             _stricmp(lpLibFileName, "setupapi") == 0) {
             HMODULE s = get_env_shim("PLUGWINE_SETUPAPI_DLL", &g_setupapi_shim);
@@ -480,12 +491,16 @@ static HMODULE WINAPI hook_LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DW
         }
     }
     HMODULE m = g_real_LoadLibraryExA ? g_real_LoadLibraryExA(lpLibFileName, hFile, dwFlags) : NULL;
-    if (m) pw_subsys_resolve_procs();
+    if (m && !(dwFlags & non_exec)) {
+        pw_subsys_resolve_procs();
+        maybe_patch_app_module(m);
+    }
     return m;
 }
 
 static HMODULE WINAPI hook_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
-    if (lpLibFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {
+    DWORD non_exec = LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE | 0x00000040u /* AS_DATAFILE_EXCLUSIVE */;
+    if (lpLibFileName && !(dwFlags & non_exec)) {
         if (_wcsicmp(lpLibFileName, L"setupapi.dll") == 0 ||
             _wcsicmp(lpLibFileName, L"setupapi") == 0) {
             HMODULE s = get_env_shim("PLUGWINE_SETUPAPI_DLL", &g_setupapi_shim);
@@ -498,7 +513,10 @@ static HMODULE WINAPI hook_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, D
         }
     }
     HMODULE m = g_real_LoadLibraryExW ? g_real_LoadLibraryExW(lpLibFileName, hFile, dwFlags) : NULL;
-    if (m) pw_subsys_resolve_procs();
+    if (m && !(dwFlags & non_exec)) {
+        pw_subsys_resolve_procs();
+        maybe_patch_app_module(m);
+    }
     return m;
 }
 
@@ -661,8 +679,114 @@ static int patch_module_iat(HMODULE mod) {
     return patched;
 }
 
+/* Track patched app/runtime modules so every DLL loaded by multi-module apps
+ * (CoreCLR coreclr.dll, PaintDotNet.Native, Serif.WinRT, AutoCAD accore.dll)
+ * receives PlugWine's subsystem & hardware hooks without touching core Wine
+ * system32/syswow64 DLLs or recursing. */
+#define PW_MAX_PATCHED_MODS 512
+static HMODULE g_patched_mods[PW_MAX_PATCHED_MODS];
+static uint32_t g_patched_mod_count = 0;
+
+static int path_contains_ci(const char* hay, const char* needle) {
+    if (!hay || !needle || !*needle) return 0;
+    size_t nlen = strlen(needle);
+    for (const char* p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            ++i;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static int maybe_patch_app_module(HMODULE mod) {
+    if (!mod || ((ULONG_PTR)mod & 3u) != 0) return 0;
+    if (mod == g_self_module || mod == g_setupapi_shim || mod == g_winscard_shim)
+        return 0;
+
+    /* Skip core Wine/Windows system32/syswow64 DLLs (never patch ntdll/kernel32/etc.)
+     * while patching the main .exe and all app/runtime DLLs (including coreclr.dll,
+     * Microsoft.NET\Framework*\clr.dll, PaintDotNet.Native.x64.dll, Serif.WinRT.dll). */
+    HMODULE main_exe = GetModuleHandleW(NULL);
+    if (mod != main_exe) {
+        char path[MAX_PATH] = {0};
+        DWORD n = GetModuleFileNameA(mod, path, sizeof(path));
+        if (n == 0 || n >= sizeof(path)) return 0;
+        if (path_contains_ci(path, "\\windows\\system32\\") ||
+            path_contains_ci(path, "\\windows\\syswow64\\") ||
+            path_contains_ci(path, "/windows/system32/") ||
+            path_contains_ci(path, "/windows/syswow64/") ||
+            path_contains_ci(path, "longene_wine") ||
+            path_contains_ci(path, "_longene")) {
+            return 0;
+        }
+    }
+
+    int already = 0;
+    if (g_lock_init) EnterCriticalSection(&g_lock);
+    for (uint32_t i = 0; i < g_patched_mod_count; ++i) {
+        if (g_patched_mods[i] == mod) { already = 1; break; }
+    }
+    if (!already && g_patched_mod_count < PW_MAX_PATCHED_MODS) {
+        g_patched_mods[g_patched_mod_count++] = mod;
+    }
+    if (g_lock_init) LeaveCriticalSection(&g_lock);
+    if (already) return 0;
+
+    return patch_module_iat(mod);
+}
+
+static int patch_all_loaded_app_modules(void) {
+    int total = maybe_patch_app_module(GetModuleHandleW(NULL));
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap != INVALID_HANDLE_VALUE) {
+        MODULEENTRY32 me;
+        memset(&me, 0, sizeof(me));
+        me.dwSize = sizeof(me);
+        if (Module32First(snap, &me)) {
+            do {
+                if (me.hModule) total += maybe_patch_app_module(me.hModule);
+            } while (Module32Next(snap, &me));
+        }
+        CloseHandle(snap);
+    }
+    return total;
+}
+
+/* Optional ntdll!LdrRegisterDllNotification listener so DLLs loaded via
+ * LdrLoadDll / delayed imports / CoreCLR NativeLibrary also get IAT-patched. */
+typedef struct {
+    ULONG Flags;
+    const void* FullDllName;
+    const void* BaseDllName;
+    PVOID DllBase;
+    ULONG SizeOfImage;
+} PW_LDR_DLL_LOADED_DATA;
+
+typedef void(CALLBACK* PW_PLDR_DLL_NOTIFICATION_FUNCTION)(ULONG, const void*, PVOID);
+typedef LONG(NTAPI* PFN_LdrRegisterDllNotification)(ULONG, PW_PLDR_DLL_NOTIFICATION_FUNCTION, PVOID, PVOID*);
+typedef LONG(NTAPI* PFN_LdrUnregisterDllNotification)(PVOID);
+static PVOID g_ldr_cookie = NULL;
+
+static void CALLBACK pw_ldr_dll_notify(ULONG reason, const void* data, PVOID ctx) {
+    (void)ctx;
+    if (reason == 1 /* LDR_DLL_NOTIFICATION_REASON_LOADED */ && data) {
+        const PW_LDR_DLL_LOADED_DATA* d = (const PW_LDR_DLL_LOADED_DATA*)data;
+        if (d->DllBase) {
+            pw_subsys_resolve_procs();
+            maybe_patch_app_module((HMODULE)d->DllBase);
+        }
+    }
+}
+
 __declspec(dllexport) int WINAPI LongeneInstallHooks(void) {
-    return patch_module_iat(GetModuleHandleW(NULL));
+    return patch_all_loaded_app_modules();
+}
+
+__declspec(dllexport) uint32_t WINAPI LongenePatchedModuleCount(void) {
+    return g_patched_mod_count;
 }
 
 __declspec(dllexport) uint32_t WINAPI LongeneSubsysGetMask(void) {
@@ -743,8 +867,25 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
                 (PFN_CreateProcessW)(void*)g_real_GetProcAddress(k32, "CreateProcessW");
         }
         pw_subsys_init(g_real_GetProcAddress);
-        patch_module_iat(GetModuleHandleW(NULL));
+        patch_all_loaded_app_modules();
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        if (ntdll && g_real_GetProcAddress) {
+            PFN_LdrRegisterDllNotification pReg =
+                (PFN_LdrRegisterDllNotification)(void*)g_real_GetProcAddress(
+                    ntdll, "LdrRegisterDllNotification");
+            if (pReg) pReg(0, pw_ldr_dll_notify, NULL, &g_ldr_cookie);
+        }
     } else if (reason == DLL_PROCESS_DETACH) {
+        if (g_ldr_cookie) {
+            HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+            if (ntdll && g_real_GetProcAddress) {
+                PFN_LdrUnregisterDllNotification pUnreg =
+                    (PFN_LdrUnregisterDllNotification)(void*)g_real_GetProcAddress(
+                        ntdll, "LdrUnregisterDllNotification");
+                if (pUnreg) pUnreg(g_ldr_cookie);
+            }
+            g_ldr_cookie = NULL;
+        }
         pw_subsys_shutdown();
         if (g_sock != INVALID_SOCKET) {
             closesocket(g_sock);

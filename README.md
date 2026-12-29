@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.4.0">Download v4.4.0</a> ·
+  <a href="https://github.com/testednation/longene-ng/releases/tag/v4.5.0">Download v4.5.0</a> ·
   <a href="docs/HOW_TO_USE.md">How to Use</a> ·
   <a href="docs/BEGINNERS.md">Beginner Guide</a> ·
   <a href="docs/WINE_GAPS.md">Wine Gaps Status</a>
@@ -27,13 +27,13 @@
 ## Quick Start (No Terminal Needed)
 
 1. **Universal single-file runner** (any 64-bit Linux distro):
-   Download [`PlugWine-v4.4.0-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.4.0/PlugWine-v4.4.0-x86_64.run), make it executable, and run or double-click it:
+   Download [`PlugWine-v4.5.0-x86_64.run`](https://github.com/testednation/longene-ng/releases/download/v4.5.0/PlugWine-v4.5.0-x86_64.run), make it executable, and run or double-click it:
    ```bash
-   chmod +x PlugWine-v4.4.0-x86_64.run && ./PlugWine-v4.4.0-x86_64.run
+   chmod +x PlugWine-v4.5.0-x86_64.run && ./PlugWine-v4.5.0-x86_64.run
    ```
 2. **Debian / Ubuntu `.deb`** (adds **PlugWine** to your Applications Menu):
    ```bash
-   sudo apt install ./plugwine-v4.4.0-linux-x86_64.deb
+   sudo apt install ./plugwine-v4.5.0-linux-x86_64.deb
    ```
 3. **Terminal / Power Users**:
    ```bash
@@ -51,15 +51,18 @@
 
 ## What PlugWine Does
 
-- **Modular Windows 10/11 Subsystem Translation Layer** *(7 in-process PE translators + hardware IPC bridge — zero extra PE link dependencies)*:
+- **Modular Windows 10/11 Subsystem Translation Layer** *(7 in-process PE translators + hardware IPC bridge — zero extra PE link dependencies, process-wide multi-DLL IAT hooking across main `.exe` and all dynamically loaded non-system DLLs via `CreateToolhelp32Snapshot` + `LdrRegisterDllNotification` + `LoadLibrary{,Ex}{A,W}`)*:
   - **`webview2`** (`WebView2Loader.dll` / `msedgewebview2.exe`): **Live GDI Presentation Bridge** that fixes Wine's blank/transparent embedded WebView2 bug (`vis=(0,0)-(0,0)` on cross-process `Chrome_WidgetWin_1`) by transparently intercepting `CreateCoreWebView2Environment(WithOptions)`, capturing live in-memory Chromium frames via `CreateStreamOnHGlobal` → `ICoreWebView2::CapturePreview` → `gdiplus.dll`, and `BitBlt`ing them into the exact `get_Bounds()` rect on `parent_hwnd` while `Chrome_RenderWidgetHostHWND` handles real clicks, scrolling, and keyboard input natively. Scopes `dcomp=""` per-app to `AppDefaults\msedgewebview2.exe` so host apps statically importing `dcomp.dll` (like Affinity Studio 3.3+) run out of the box.
-  - **`winrt`** (`combase.dll` / `api-ms-win-core-winrt-*`): `RoGetActivationFactory`, `RoActivateInstance`, and **RFC 4122 v5 SHA-1 `RoGetParameterizedTypeInstanceIID`** synthesis + `AsyncCausalityTracer`, `WebAuthenticationCoreManager`, `UISettings` (`IUISettings3::GetColorValue`), `ApiInformation`, `NetworkInformation` (`IConnectionProfile`), telemetry/education/MSIX runtime classes.
+  - **`winrt`** (`combase.dll` / `api-ms-win-core-winrt-*`): `RoGetActivationFactory`, `RoActivateInstance`, and **RFC 4122 v5 SHA-1 `RoGetParameterizedTypeInstanceIID`** synthesis + **`Windows.System.DispatcherQueue`** (`GetForCurrentThread`, `DispatcherQueueTimer`), **`Windows.UI.Composition`** (`CompositorController`, `Compositor`, `ICompositorDesktopInterop::CreateDesktopWindowTarget`, `ICompositorInterop::CreateCompositionSurfaceForSwapChain`, `DesktopWindowTarget`, `SpriteVisual`, `CompositionSurfaceBrush`), `AsyncCausalityTracer`, `WebAuthenticationCoreManager`, `UISettings` (`IUISettings3::GetColorValue`), `ApiInformation`, `NetworkInformation` (`IConnectionProfile`), telemetry/education/MSIX runtime classes.
   - **`shell`** (`ole32.dll`, `shell32.dll`, `shcore.dll`): Full `IFileOperation` COM implementation (`CopyItem`/`CopyItems`, `MoveItem`/`MoveItems`, `DeleteItem`/`DeleteItems` recursive, `RenameItem`/`RenameItems`, `NewItem`, `IShellItemArray` enumeration), `GetScaleFactorForMonitor`, `GetDpiForMonitor`, `SetProcessDpiAwareness`, and `Set/GetCurrentProcessExplicitAppUserModelID`.
-  - **`dwm`** (`dwmapi.dll`, `user32.dll`): Win10/11 `DwmSetWindowAttribute`/`DwmGetWindowAttribute` (Dark Mode, rounded corners, Mica backdrop), `DwmIsCompositionEnabled`, `DwmExtendFrameIntoClientArea`, `RegisterTouchWindow`/`SetGestureConfig`, and `SetProcess/ThreadDpiAwarenessContext`.
-  - **`gdi`** (`gdi32.dll`, `d2d1.dll`, `windowscodecs.dll`): `RoundRect(w<2 || h<2)` → `Rectangle` fallback + degenerate `<2`-point `Polyline`/`Polygon`/`PolyPolyline`/`PolyPolygon` guards (fixes Wine `dibdrv` SIGABRT) + **Direct2D 1.1 `ID2D1DeviceContext::CreateColorContext`** & **WIC `IWICPixelFormatInfo::GetColorContext`** sRGB fallback translators.
+  - **`dwm`** (`dwmapi.dll`, `user32.dll`, `uianimation.dll`): Win10/11 `DwmSetWindowAttribute`/`DwmGetWindowAttribute` (Dark Mode, rounded corners, Mica backdrop), `DwmIsCompositionEnabled`, `DwmExtendFrameIntoClientArea`, `RegisterTouchWindow`/`SetGestureConfig`, `SetProcess/ThreadDpiAwarenessContext`, and full zero-dep **Windows `UIAnimation` COM** (`IUIAnimationManager`, `IUIAnimationTimer`, `IUIAnimationTransitionLibrary`, `Variable`, `Storyboard`, `Transition`).
+  - **`gdi`** (`gdi32.dll`, `d2d1.dll`, `dxgi.dll`, `d3d11.dll`, `d3dcompiler_47.dll`, `windowscodecs.dll`):
+    - **Direct2D 1.1–1.7 Translator**: `ID2D1ColorContext1` backed by an LCMS2-verified 1008-byte IEC 61966-2.1 sRGB ICC v2.1 profile (`ID2D1DeviceContext5` DXGI/Simple color context), `ID2D1EffectContext1`/`2` (`GetMaximumSupportedFeatureLevel`, `CheckFeatureSupport`, `LoadPixelShader`/`IsShaderLoaded`, `CreateTransformNodeFromEffect`), `ID2D1TransformGraph` & `ID2D1DrawInfo`, `ID2D1GradientStopCollection1` wrapper/unwrapper, `ID2D1Geometry::Widen`/`Outline`/`CombineWithGeometry`, `ID2D1CommandList::Close` state guard, `GetImageLocalBounds`/`GetImageWorldBounds`, `CreateSharedBitmap(IWICBitmapLock)` real pixel upload, built-in `CLSID_D2D1*` metadata & passthrough fallback, and **upstream Wine 11.x `d2d_effect_create` missing-`QI(ID2D1EffectImpl)` bug fix** (64-slot static factory trampoline).
+    - **DXGI 1.5 & D3DCompiler Translators**: `IDXGIDevice4` (`OfferResources1`/`ReclaimResources1`), `IDXGIFactory2::CreateSwapChainForComposition` → `CreateSwapChainForHwnd`, `DXGIDeclareAdapterRemovalSupport`, and `D3DReflect` → `ID3D11ShaderReflection::GetMinFeatureLevel`.
+    - **GDI `dibdrv` & WIC Guards**: `RoundRect(w<2 || h<2)` → `Rectangle` fallback + degenerate `<2`-point `Polyline`/`Polygon`/`PolyPolyline`/`PolyPolygon` guards + `IWICPixelFormatInfo::GetColorContext` sRGB Exif fallback.
   - **`appmodel`** (`kernelbase.dll`, `kernel32.dll`): `GetCurrentPackageFullName`, `GetCurrentPackageFamilyName`, `GetCurrentPackageId`, `GetPackagesByPackageFamily`, `AppPolicyGetProcessTerminationMethod`, and `AppPolicyGetThreadInitializationType`.
   - **`wts`** (`wtsapi32.dll`, `kernel32.dll`): `WTSGetActiveConsoleSessionId`, `WTSOpenServerW/A`, `WTSQuerySessionInformationW`, and tracked `WTSFreeMemory`.
-  - Intercepts both PE IAT imports and dynamic `GetProcAddress`/`LoadLibraryExA/W` lookups, auto-resolves sibling `<exe>.config` `<probing privatePath="..."/>` & nested SxS assembly folders into `WINEPATH` (fixes Autodesk ODIS & hybrid installers), guards cross-arch (`IsWow64Process`) child injection, exports live hit telemetry (`LongeneSubsysGetMask`/`LongeneSubsysGetHits`), and is controllable per layer via `PLUGWINE_SUBSYS`, `plugwine subsystems`, and the GUI **Subsystems** tab.
+  - Intercepts both PE IAT imports (across main `.exe` and every loaded non-system DLL) and dynamic `GetProcAddress`/`LoadLibraryExA/W` lookups, auto-resolves sibling `<exe>.config` `<probing privatePath="..."/>` & nested SxS assembly folders into `WINEPATH` (fixes Autodesk ODIS & hybrid installers), guards cross-arch (`IsWow64Process`) child injection, exports live hit telemetry (`LongeneSubsysGetMask`/`LongeneSubsysGetHits`/`LongenePatchedModuleCount`), and is controllable per layer via `PLUGWINE_SUBSYS`, `plugwine subsystems`, and the GUI **Subsystems** tab.
 - **1-Click Beginner GUI (`plugwine`)**: visual `.exe` file picker, **My Saved Apps** library with 1-click Linux Applications Menu shortcuts, **Subsystems** translator toggles, **App Bottles & Curated Recipes**, drag-and-drop **MSIX / AppX Unpacker**, 1-click **WebView2 Black-Login Fix**, **Fix USB Permissions**, inline **Wine 11.23 WoW64 installer** (distro package manager or passwordless portable Wine), 32-bit WoW64/VC++/WineASIO health checks, **LAN Licence Server Scanner**, **Live I/O Activity Monitor**, and **Turnkey Tier 4 Micro-VM / Seamless RemoteApp** controls.
 - **Open-Source App Bottles, WebView2 Fix & Safe ZIP64 MSIX/ADIX Unpacker** *(closes top CrossOver gaps)*:
   - Curated isolated Wine bottles (`finance-quicken`, `cad-solidworks`, `creative-affinity`, `audio-daw`, `industrial-plc`, `legacy-32bit`) with 1-click `vcrun`, `.NET`, `corefonts`, `DXVK`, `WebView2`, and `WineASIO` setup.
@@ -76,8 +79,9 @@
 ### Real-World Desktop App Showcases
 
 <p align="center">
-  <img src="screenshots/affinity-studio-3.png" alt="Affinity Studio 3.3.4 running live on Linux via PlugWine" width="430" />
-  <img src="screenshots/pace-ilok-license-manager.png" alt="PACE iLok License Manager v5.10.5 running live on Linux via PlugWine" width="430" />
+  <img src="screenshots/paintnet-5.png" alt="Paint.NET 5.2.1 running live on Linux via PlugWine v4.5.0" width="285" />
+  <img src="screenshots/affinity-studio-3.png" alt="Affinity Studio 3.3.4 running live on Linux via PlugWine" width="285" />
+  <img src="screenshots/pace-ilok-license-manager.png" alt="PACE iLok License Manager v5.10.5 running live on Linux via PlugWine" width="285" />
 </p>
 <p align="center">
   <img src="screenshots/xara-designer-pro-plus.png" alt="Xara Designer Pro+ v25.1 running on Linux under PlugWine" width="285" />
@@ -85,7 +89,7 @@
   <img src="screenshots/webview2-gdi-bridge.png" alt="SOLIDWORKS 2024 SP0.1 WebView2 UI rendered live via PlugWine GDI Bridge" width="285" />
 </p>
 
-*Top row: **Affinity Studio 3.3.4** (ZIP64 MSIX + per-app `AppDefaults\msedgewebview2.exe` `dcomp` fix) and **PACE iLok License Manager v5.10.5** running live on Linux under PlugWine + Portable Wine 11.23 WoW64. Bottom row: **Xara Designer Pro+ v25.1** (`IFileOperation` + `dibdrv` guard), **SOLIDWORKS eDrawings 2027 SP0** (`.NET 4.8`), and **SOLIDWORKS 2024 SP0.1 Installation Manager** (WebView2 Live GDI Presentation Bridge).*
+*Top row: **Paint.NET 5.2.1** (`.NET 11.0`, Direct2D 1.1–1.7, DXGI 1.5, WinRT Composition, `UIAnimation`, and `D3DReflect` translators — crash-free live editor window), **Affinity Studio 3.3.4** (ZIP64 MSIX + per-app `AppDefaults\msedgewebview2.exe` `dcomp` fix), and **PACE iLok License Manager v5.10.5**. Bottom row: **Xara Designer Pro+ v25.1** (`IFileOperation` + `dibdrv` guard), **SOLIDWORKS eDrawings 2027 SP0** (`.NET 4.8`), and **SOLIDWORKS 2024 SP0.1 Installation Manager** (WebView2 Live GDI Presentation Bridge).*
 
 ## Build From Source
 
@@ -122,16 +126,16 @@ No dongle emulation, no licence-response synthesis, no patching out licence chec
 | `tests/` | Unit tests, synthetic drivers, HIL and fuzz harnesses |
 
 <!-- latest-release:start -->
-## Latest Release: PlugWine 4.4.0 *(powered by Longene-ng)*
+## Latest Release: PlugWine 4.5.0 *(powered by Longene-ng)*
 
-Released 2026-12-28. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.4.0)
+Released 2026-12-29. [Release notes](https://github.com/testednation/longene-ng/releases/tag/v4.5.0)
 
 Downloads:
-- [PlugWine-v4.4.0-x86_64.run](https://github.com/testednation/longene-ng/releases/download/v4.4.0/PlugWine-v4.4.0-x86_64.run) *(1-click universal Linux runner)*
-- [plugwine-v4.4.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v4.4.0/plugwine-v4.4.0-linux-x86_64.deb)
-- [plugwine-v4.4.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.4.0/plugwine-v4.4.0-linux-x86_64.tar.gz)
-- [plugwine-v4.4.0-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.4.0/plugwine-v4.4.0-linux-i386.tar.gz)
-- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.4.0/SHA256SUMS.txt)
+- [PlugWine-v4.5.0-x86_64.run](https://github.com/testednation/longene-ng/releases/download/v4.5.0/PlugWine-v4.5.0-x86_64.run) *(1-click universal Linux runner)*
+- [plugwine-v4.5.0-linux-x86_64.deb](https://github.com/testednation/longene-ng/releases/download/v4.5.0/plugwine-v4.5.0-linux-x86_64.deb)
+- [plugwine-v4.5.0-linux-x86_64.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.5.0/plugwine-v4.5.0-linux-x86_64.tar.gz)
+- [plugwine-v4.5.0-linux-i386.tar.gz](https://github.com/testednation/longene-ng/releases/download/v4.5.0/plugwine-v4.5.0-linux-i386.tar.gz)
+- [SHA256SUMS.txt](https://github.com/testednation/longene-ng/releases/download/v4.5.0/SHA256SUMS.txt)
 
 <!-- latest-release:end -->
 

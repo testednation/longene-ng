@@ -31,11 +31,13 @@ std::vector<SubsystemInfo> builtin_catalog() {
             {"combase.dll", "api-ms-win-core-winrt-l1-1-0.dll"},
             {"RoGetActivationFactory", "RoActivateInstance",
              "RoGetParameterizedTypeInstanceIID (RFC 4122 v5 SHA-1 IID synthesis)",
+             "Windows.System.DispatcherQueue (GetForCurrentThread / DispatcherQueueTimer)",
+             "Windows.UI.Composition (CompositorController / Compositor / DesktopWindowTarget / SpriteVisual)",
              "AsyncCausalityTracer", "WebAuthenticationCoreManager",
              "UISettings (IUISettings3)", "ApiInformation", "NetworkInformation",
              "PlatformDiagnosticsAndUsageDataSettings", "EducationSettings",
              "PlatformTelemetryClient", "Package / ApplicationData / Launcher"},
-            "Power BI Desktop, Edge WebView2, SOLIDWORKS IM, Office/WinUI/MSIX WinRT apps"
+            "Paint.NET 5.2+, Power BI Desktop, Edge WebView2, SOLIDWORKS IM, Office/WinUI/MSIX apps"
         },
         {
             "shell",
@@ -51,29 +53,32 @@ std::vector<SubsystemInfo> builtin_catalog() {
         },
         {
             "dwm",
-            "DWM Windowing, Dark Mode & Touch",
+            "DWM Windowing, Dark Mode, Touch & UIAnimation",
             "in-process-pe",
             true,
             0x04u,
-            {"dwmapi.dll", "user32.dll"},
+            {"dwmapi.dll", "user32.dll", "uianimation.dll"},
             {"DwmSetWindowAttribute (Win10/11 Dark Mode, Corners, Mica)",
              "DwmGetWindowAttribute", "DwmIsCompositionEnabled",
              "DwmExtendFrameIntoClientArea", "RegisterTouchWindow",
-             "SetGestureConfig", "SetProcess/ThreadDpiAwarenessContext"},
-            "Windows 10/11 dark-mode apps, Chromium/WebView2 DPI awareness, touch-aware editors"
+             "SetGestureConfig", "SetProcess/ThreadDpiAwarenessContext",
+             "UIAnimation COM (IUIAnimationManager / Timer / TransitionLibrary)"},
+            "Paint.NET 5.2+, Windows 10/11 dark-mode apps, Chromium/WebView2 DPI awareness, touch editors"
         },
         {
             "gdi",
-            "GDI / Direct2D 1.1 / WIC Graphics Guards",
+            "GDI / Direct2D 1.1-1.7 / DXGI 1.5 / D3DCompiler / WIC Translators",
             "in-process-pe",
             true,
             0x08u,
-            {"gdi32.dll", "d2d1.dll", "windowscodecs.dll"},
+            {"gdi32.dll", "d2d1.dll", "dxgi.dll", "d3d11.dll", "d3dcompiler_47.dll", "windowscodecs.dll"},
             {"RoundRect (w<2||h<2 -> Rectangle)", "Polyline (<2 pts guard)",
-             "Polygon", "PolyPolyline", "PolyPolygon",
-             "ID2D1DeviceContext::CreateColorContext (sRGB fallback)",
+             "Polygon / PolyPolyline / PolyPolygon",
+             "Direct2D 1.1-1.7: ID2D1ColorContext1 (1008-byte IEC 61966-2.1 sRGB ICC), ID2D1EffectContext1/2, ID2D1GradientStopCollection1, ID2D1Geometry::Widen/Outline/Combine, ID2D1TransformGraph/ID2D1DrawInfo, ID2D1CommandList::Close, GetImageLocalBounds, CreateSharedBitmap(IWICBitmapLock), d2d_effect_create QI fix, built-in effect fallback",
+             "DXGI 1.5: IDXGIDevice4, CreateSwapChainForComposition -> CreateSwapChainForHwnd, DXGIDeclareAdapterRemovalSupport",
+             "D3DCompiler: D3DReflect -> ID3D11ShaderReflection::GetMinFeatureLevel",
              "IWICPixelFormatInfo::GetColorContext (sRGB Exif fallback)"},
-            "Prevents Wine dibdrv SIGABRT in Xara and Direct2D/WIC color-context crashes in Paint.NET 5"
+            "Paint.NET 5.2+ (.NET 11 + Direct2D 1.7 + ComputeSharp), Xara Designer Pro+ dibdrv crash prevention"
         },
         {
             "appmodel",

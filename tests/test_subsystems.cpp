@@ -125,6 +125,28 @@ void test_subsystems() {
         assert(wp.find("empty-docs") == std::string::npos);
     }
 
+    // 7. v4.5.0: Verify updated catalog entries and zero-extra-dep PE imports on Wine shim DLLs.
+    {
+        std::string all_apis;
+        for (const auto& s : items) {
+            for (const auto& a : s.translated_apis) all_apis += a + "\n";
+        }
+        assert(all_apis.find("DispatcherQueue") != std::string::npos);
+        assert(all_apis.find("Windows.UI.Composition") != std::string::npos);
+        assert(all_apis.find("UIAnimation") != std::string::npos);
+        assert(all_apis.find("ID2D1ColorContext1") != std::string::npos);
+        assert(all_apis.find("IDXGIDevice4") != std::string::npos);
+        assert(all_apis.find("D3DReflect") != std::string::npos);
+
+        for (const char* name : {"longene_wine.dll", "longene_wine32.dll"}) {
+            fs::path p = fs::path(LONGENE_SOURCE_DIR) / "build" / name;
+            if (!fs::exists(p, ec)) continue;
+            auto rep = audit_subsystems_for_pe(p, tmp);
+            assert(rep.ok);
+            assert(!rep.needs_tier4_kvm);
+        }
+    }
+
     fs::remove_all(tmp, ec);
     std::cout << "test_subsystems: PASS\n";
 }
